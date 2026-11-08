@@ -2,8 +2,9 @@
 //
 // Centralised so the nominate route, the bid resolver, and any future caller share one source of
 // truth for "is this FPL player already owned in this league?". The DB has a partial unique index
-// (status="active") but in practice we want to check + refuse BEFORE inserting so the user gets a
-// clear 409 instead of a constraint-violation 500.
+// on (league, player) that ignores history rows (status 'released' / 'transferred', migration 0030),
+// but in practice we want to check + refuse BEFORE inserting so the user gets a clear 409 instead of
+// a constraint-violation 500.
 
 import { db } from "@/lib/db";
 import { auctionOwnership } from "@/lib/db/schema";
