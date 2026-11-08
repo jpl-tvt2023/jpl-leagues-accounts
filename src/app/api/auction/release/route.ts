@@ -53,6 +53,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Player is already marked for release" }, { status: 400 });
   }
 
+  // Only a current squad member can be released — a traded-away row ("transferred") is history.
+  if (ownership.status !== "active" && ownership.status !== "deadwood") {
+    return NextResponse.json({ error: "Player is no longer in this squad" }, { status: 400 });
+  }
+
   // Verify the requesting team owns this player (unless admin)
   if (!isAdmin && !(await sessionActsAsTeam(session, ownership.teamId))) {
     return NextResponse.json({ error: "You don't own this player" }, { status: 403 });

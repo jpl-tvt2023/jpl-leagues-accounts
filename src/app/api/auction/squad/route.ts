@@ -100,8 +100,10 @@ export async function GET(request: NextRequest) {
     // ignore — leave plTeamByElement empty
   }
 
+  // Live rows only. Released players and the seller's closed copy of a traded-away player
+  // ("transferred") are history — kept for scoring windows and the ledger, not part of the squad.
   const squad = ownedPlayers
-    .filter((p) => p.status !== "released")
+    .filter((p) => p.status !== "released" && p.status !== "transferred")
     .map((p) => {
       const totalPoints = elementTotalPoints.get(p.fplElementId) ?? 0;
       const fmv = calculateFMV(p.purchasePrice, totalPoints);
