@@ -9,6 +9,7 @@ import { assignRanksAndPayouts, calculateRefund, calculateFMV } from "./economy"
 import { createNotification } from "../../../../notifications";
 import { isReleaseCycleBoundary, parseReleaseCycleGws } from "./cycle";
 import { randomUUID } from "crypto";
+import { getStartedGameweekNumber } from "../../gameweeks/current-gw";
 
 export interface AuctionProcessResult {
   success: boolean;
@@ -427,12 +428,11 @@ export async function processAuctionGameweek(
  * Called when a mini-auction session starts so players marked for release
  * are freed up before the new auction begins.
  *
- * @param gwNumber - Current GW number used as the release GW marker
+ * `releasedGw` is the league's started gameweek (the latest whose deadline has passed) — the same
+ * rule as a mini-auction buy's `acquiredGw` — so the player scores for his old team up to and
+ * including it, and his next owner from the gameweek after: they never share one.
  */
-export async function finalizePendingReleasesNow(
-  leagueId: string,
-  gwNumber: number
-): Promise<{ finalized: number }> {
+export async function finalizePendingReleasesNow(leagueId: string): Promise<{ finalized: number }> {
   const pendingReleases = await db
     .select()
     .from(auctionOwnership)
@@ -444,6 +444,8 @@ export async function finalizePendingReleasesNow(
     );
 
   if (pendingReleases.length === 0) return { finalized: 0 };
+
+  const gwNumber = await getStartedGameweekNumber(leagueId);
 
   // Aggregate refunds per team — use the FMV-based refund snapshotted at release; fall back to 50%
   // of purchase for legacy rows.
