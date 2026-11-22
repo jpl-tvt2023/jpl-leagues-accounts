@@ -9,7 +9,8 @@ import { Tabs } from "@/components/ui/Tabs";
 import { LoadingScreen } from "@/components/LoadingScreen";
 import { useEnforceFormat, useLeague } from "@/lib/league-context";
 import { isPrimary } from "@/lib/sports/fpl/formats/auction/tier";
-import { formatReleaseCycleGws } from "@/lib/sports/fpl/formats/auction/cycle";
+import { PendingReleasesTable } from "@/components/auction/PendingReleasesTable";
+import type { ReleaseCountdown } from "@/lib/sports/fpl/formats/auction/release-deadline";
 
 interface TradeProposal {
   id: string;
@@ -31,6 +32,9 @@ interface SquadPlayer {
   fmv: number;
   status: string;
   plTeamShort?: string | null;
+  releaseRefund?: number | null;
+  releaseFmv?: number | null;
+  deadwoodReason?: string | null;
 }
 
 const MARKET_POSITION_LABELS: Record<number, string> = { 1: "GKP", 2: "DEF", 3: "MID", 4: "FWD" };
@@ -81,8 +85,6 @@ export default function MarketplacePage() {
   useEnforceFormat(["auction"]);
   const { league, viewer } = useLeague();
   const isPrimaryTier = isPrimary(league.auctionTier);
-  // Derived from league config so this never drifts from the scorer's boundaries.
-  const releaseCadence = formatReleaseCycleGws(league.releaseCycleGws);
   const params = useParams();
   const router = useRouter();
   const leagueSlug = params.leagueSlug as string;
@@ -97,6 +99,7 @@ export default function MarketplacePage() {
   const [liveOffers, setLiveOffers] = useState<TradeProposal[]>([]);
   const [teamList, setTeamList] = useState<StandingEntry[]>([]);
   const [ownershipMap, setOwnershipMap] = useState<Map<string, SquadPlayer & { teamId: string }>>(new Map());
+  const [releaseCountdown, setReleaseCountdown] = useState<ReleaseCountdown | null>(null);
   const [tab, setTab] = useState<Tab>("incoming");
   const [actionError, setActionError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -180,6 +183,8 @@ export default function MarketplacePage() {
         }
       });
       setOwnershipMap(omap);
+      // League-wide, so any team's squad response carries it.
+      setReleaseCountdown(squadResponses.find((sq) => sq)?.releaseCountdown ?? null);
 
       // My squad
       const mySquadRes = await fetch(`/api/auction/squad?teamId=${myTeam}`);
@@ -499,49 +504,20 @@ export default function MarketplacePage() {
               </div>
             ) : tab === "releases" ? (
               <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
-                <p className="text-xs text-gray-400 mb-3">
-                  Players marked for release across the league. Release finalizes at the next {releaseCadence} boundary — 50% refund is credited then. Player continues scoring for the owning team until then.
-                </p>
-                {pendingReleases.length === 0 ? (
-                  <div className="text-center text-gray-400 py-8">No pending releases</div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b border-white/10 text-xs uppercase text-gray-400">
-                          <th className="text-left py-2 px-2 cursor-help" title="The player marked for release.">Player</th>
-                          <th className="hidden sm:table-cell text-left py-2 px-2 cursor-help" title="The team currently releasing this player.">Owning Team</th>
-                          <th className="hidden sm:table-cell text-right py-2 px-2 cursor-help" title="What the owning team originally paid for the player.">Purchase Price</th>
-                          <th className="text-right py-2 px-2 cursor-help" title="Cash the team gets back when the release finalizes (50% of purchase price).">Projected Refund</th>
-                          <th className="hidden sm:table-cell text-right py-2 px-2 cursor-help" title="The portion of the purchase price not refunded (the other 50%).">Forfeit</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {pendingReleases.map((p) => {
-                          const refund = Math.floor(p.purchasePrice * 0.5);
-                          const forfeit = p.purchasePrice - refund;
-                          return (
-                            <tr key={p.ownershipId} className="border-b border-white/5">
-                              <td className="py-2 px-2 text-white font-semibold">
-                                {p.playerName}
-                                <div className="sm:hidden mt-0.5 text-[10px] font-normal text-gray-400">{teamName(p.teamId)}</div>
-                              </td>
-                              <td className="hidden sm:table-cell py-2 px-2 text-gray-300">{teamName(p.teamId)}</td>
-                              <td className="hidden sm:table-cell py-2 px-2 text-right font-mono text-white">{formatCurrency(p.purchasePrice)}</td>
-                              <td className="py-2 px-2 text-right font-mono text-green-300">
-                                +{formatCurrency(refund)}
-                                <div className="sm:hidden mt-0.5 text-[10px] text-gray-400">
-                                  of {formatCurrency(p.purchasePrice)} · <span className="text-red-300">-{formatCurrency(forfeit)}</span>
-                                </div>
-                              </td>
-                              <td className="hidden sm:table-cell py-2 px-2 text-right font-mono text-red-300">-{formatCurrency(forfeit)}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                <p className="text-sm text-gray-300 mb-1">Players marked for release across the league.</p>
+                <PendingReleasesTable
+                  countdown={releaseCountdown}
+                  onDeadline={load}
+                  rows={pendingReleases.map((p) => ({
+                    ownershipId: p.ownershipId,
+                    playerName: p.playerName,
+                    teamName: teamName(p.teamId),
+                    purchasePrice: p.purchasePrice,
+                    releaseRefund: p.releaseRefund ?? null,
+                    releaseFmv: p.releaseFmv ?? null,
+                    deadwoodReason: p.deadwoodReason ?? null,
+                  }))}
+                />
               </div>
             ) : (
               <div className="space-y-4">

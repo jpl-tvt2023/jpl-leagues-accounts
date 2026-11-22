@@ -199,7 +199,7 @@ export async function POST(request: NextRequest) {
       resolvedReleaseCycleGws = cycleCheck.gws;
     } else {
       // Default 10/20/30 can fall outside a late start; keep only what's reachable,
-      // and fall back to the final gameweek so releases still finalize at some point.
+      // and fall back to the final gameweek so the rules page always has a gameweek to name.
       const reachable = DEFAULT_RELEASE_CYCLE_GWS.filter((gw) => gw >= resolvedStartGameweek);
       resolvedReleaseCycleGws = reachable.length > 0 ? reachable : [38];
     }

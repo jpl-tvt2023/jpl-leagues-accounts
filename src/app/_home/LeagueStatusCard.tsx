@@ -209,7 +209,38 @@ function AuctionBody({ status: s, now }: { status: AuctionStatus; now: number })
           <span className="text-gray-500"> · in {formatCountdown(Date.parse(s.auction.at) - now)}</span>
         </p>
       )}
+      {s.pendingReleases && <PendingReleasesLine pending={s.pendingReleases} now={now} />}
     </>
+  );
+}
+
+/**
+ * "Release refund £11.04M in 1d 2h" — this team's pending releases and when they're paid (24h
+ * before the next mini-auction). With none scheduled the time is only the next GW deadline, so it
+ * says tentative; nothing is paid then.
+ */
+function PendingReleasesLine({ pending: p, now }: { pending: NonNullable<AuctionStatus["pendingReleases"]>; now: number }) {
+  const what = `Release refund ${formatCurrency(p.refund)}`;
+  const c = p.countdown;
+  if (!c) {
+    return (
+      <p className="text-orange-200">
+        {what} <span className="text-gray-500">· paid 24h before the next mini-auction</span>
+      </p>
+    );
+  }
+  const left = Date.parse(c.at) - now;
+  return (
+    <p className="text-orange-200">
+      {what}
+      {c.tentative ? (
+        <span className="text-gray-500"> · in {formatCountdown(left)} · tentative (no mini-auction scheduled)</span>
+      ) : left > 0 ? (
+        <span className="text-gray-500"> · in {formatCountdown(left)}</span>
+      ) : (
+        <span className="text-gray-500"> · being paid now</span>
+      )}
+    </p>
   );
 }
 
