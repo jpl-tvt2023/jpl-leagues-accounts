@@ -26,6 +26,9 @@ import { getFinishedGwNumbers } from "@/lib/sports/fpl/gameweeks/finished-set";
 import { cupGroupPosition } from "@/lib/sports/fpl/formats/continental-championship/cup-progress";
 import { loadAuctionStandings } from "@/lib/sports/fpl/formats/auction/standings-load";
 import { buildTeamLedger } from "@/lib/sports/fpl/formats/auction/finance";
+import { creditedRefund } from "@/lib/sports/fpl/formats/auction/economy";
+import { confirmDueReleases } from "@/lib/sports/fpl/formats/auction/process-gameweek";
+import { releaseCountdown } from "@/lib/sports/fpl/formats/auction/release-deadline";
 import { rankRows } from "@/lib/sports/fpl/formats/fpl-classic/leaderboard";
 import { myClassicEntries, type MyClassicEntry } from "@/lib/sports/fpl/formats/fpl-classic/my-entries";
 import {
@@ -186,7 +189,13 @@ async function auctionStatus(
   teamId: string,
   now: Date,
 ): Promise<{ status: AuctionStatus; nextDeadline: MyLeagueCard["nextDeadline"] }> {
-  const [table, ledger, [squad], sessions, gwsAsc] = await Promise.all([
+  // Past the release deadline this may be the first request to notice — confirm before the purse
+  // and pending releases are read below. Costs one DB query before the deadline.
+  await confirmDueReleases(card.leagueId, now).catch((err) =>
+    console.error("[me/overview] confirmDueReleases failed:", err)
+  );
+
+  const [table, ledger, [squad], sessions, gwsAsc, pendingRows] = await Promise.all([
     loadAuctionStandings(card.leagueId),
     buildTeamLedger(card.leagueId, teamId),
     db
@@ -194,10 +203,20 @@ async function auctionStatus(
       .from(auctionOwnership)
       .where(and(eq(auctionOwnership.teamId, teamId), eq(auctionOwnership.leagueId, card.leagueId), eq(auctionOwnership.status, "active"))),
     db
-      .select({ id: auctionSessions.id, status: auctionSessions.status, scheduledAt: auctionSessions.scheduledAt })
+      .select({
+        id: auctionSessions.id,
+        status: auctionSessions.status,
+        type: auctionSessions.type,
+        cycleNumber: auctionSessions.cycleNumber,
+        scheduledAt: auctionSessions.scheduledAt,
+      })
       .from(auctionSessions)
       .where(eq(auctionSessions.leagueId, card.leagueId)),
     leagueGameweeks(card.leagueId),
+    db
+      .select({ purchasePrice: auctionOwnership.purchasePrice, releaseRefund: auctionOwnership.releaseRefund })
+      .from(auctionOwnership)
+      .where(and(eq(auctionOwnership.teamId, teamId), eq(auctionOwnership.leagueId, card.leagueId), eq(auctionOwnership.status, "pending_release"))),
   ]);
 
   const mine = table.standings.find((s) => s.teamId === teamId);
@@ -207,6 +226,25 @@ async function auctionStatus(
   const scheduled = sessions
     .filter((s) => s.status === "pending" && s.scheduledAt && s.scheduledAt.getTime() > now.getTime())
     .sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime())[0];
+
+  // Same target as loadReleaseCountdown (live-session.ts), worked out from the rows already loaded:
+  // the next pending mini-auction with a start time (scheduled in the past counts — the admin just
+  // hasn't started it), else the next GW deadline as a tentative stand-in.
+  let pendingReleases: AuctionStatus["pendingReleases"] = null;
+  if (pendingRows.length > 0) {
+    const nextMini = sessions
+      .filter((s) => s.type === "mini-auction" && s.status === "pending" && s.scheduledAt)
+      .sort((a, b) => a.scheduledAt!.getTime() - b.scheduledAt!.getTime())[0];
+    const nextGw = gwsAsc.find((g) => g.deadline.getTime() > now.getTime()) ?? null;
+    pendingReleases = {
+      count: pendingRows.length,
+      refund: pendingRows.reduce((sum, p) => sum + creditedRefund(p), 0),
+      countdown: releaseCountdown(
+        nextMini ? { cycleNumber: nextMini.cycleNumber, scheduledAt: nextMini.scheduledAt! } : null,
+        nextGw
+      ),
+    };
+  }
 
   return {
     nextDeadline: nextDeadlineOf(gwsAsc, now),
@@ -224,6 +262,7 @@ async function auctionStatus(
         : scheduled
           ? { state: "scheduled", sessionId: scheduled.id, at: scheduled.scheduledAt!.toISOString() }
           : null,
+      pendingReleases,
     },
   };
 }

@@ -21,7 +21,9 @@ import {
 import type { ChallengeMatch } from "@/lib/sports/fpl/formats/tvt/challenge-match";
 import { cupGroupPosition } from "@/lib/sports/fpl/formats/continental-championship/cup-progress";
 import { auctionOwnership, auctionScores, auctionSessions } from "@/lib/db/schema";
-import { calculatePurse, calculateRefund, calculateFMV } from "@/lib/sports/fpl/formats/auction/economy";
+import { calculatePurse, creditedRefund, calculateFMV } from "@/lib/sports/fpl/formats/auction/economy";
+import { confirmDueReleases } from "@/lib/sports/fpl/formats/auction/process-gameweek";
+import { loadReleaseCountdown } from "@/lib/sports/fpl/formats/auction/live-session";
 import { fetchClubOwnershipMap } from "@/lib/sports/fpl/teams/rename-rows";
 import { buildTeamLedger } from "@/lib/sports/fpl/formats/auction/finance";
 import { computeCaptainCap, computeCaptainCheckLimit } from "@/lib/sports/fpl/captains";
@@ -1278,6 +1280,10 @@ async function getAuctionDashboard(teamId: string, leagueId: string, leagueSlug:
     // Get league config (for initialBudget + tier gating + whether the team name is club-derived)
     const leagueRow = await db.select({ initialBudget: leagues.initialBudget, auctionTier: leagues.auctionTier, clubAuctionEnabled: leagues.clubAuctionEnabled }).from(leagues).where(eq(leagues.id, leagueId)).limit(1);
 
+    // Past the release deadline this may be the first request to notice — confirm before the purse
+    // and squad are read below.
+    await confirmDueReleases(leagueId).catch((err) => console.error("[team/dashboard] confirmDueReleases failed:", err));
+
     // Get team info
     const team = await db.select().from(teams).where(eq(teams.id, teamId)).limit(1);
     if (!team.length) {
@@ -1294,18 +1300,27 @@ async function getAuctionDashboard(teamId: string, leagueId: string, leagueSlug:
       .where(and(eq(auctionOwnership.teamId, teamId), eq(auctionOwnership.leagueId, leagueId), eq(auctionOwnership.status, "released")));
 
     const releases = releasedPlayers.map(p => {
-      const refund = calculateRefund(p.purchasePrice);
+      const refund = creditedRefund(p);
       return {
         id: p.id,
         playerName: p.playerName,
         purchasePrice: p.purchasePrice,
         refund,
-        forfeit: p.purchasePrice - refund,
+        forfeit: Math.max(0, p.purchasePrice - refund),
         releasedGw: p.releasedGw,
       };
     });
     const totalForfeit = releases.reduce((sum, r) => sum + r.forfeit, 0);
     const totalRefunds = releases.reduce((sum, r) => sum + r.refund, 0);
+
+    // Releases still waiting for the deadline, and when it is — for the release countdown card.
+    const pendingReleaseRows = await db.select().from(auctionOwnership)
+      .where(and(eq(auctionOwnership.teamId, teamId), eq(auctionOwnership.leagueId, leagueId), eq(auctionOwnership.status, "pending_release")));
+    const pendingReleases = {
+      count: pendingReleaseRows.length,
+      refund: pendingReleaseRows.reduce((sum, p) => sum + creditedRefund(p), 0),
+    };
+    const releaseCountdown = await loadReleaseCountdown(leagueId);
 
     // Get all GW scores for this manager
     const scores = await db.select({
@@ -1522,6 +1537,8 @@ async function getAuctionDashboard(teamId: string, leagueId: string, leagueSlug:
         cycleNumber: nextScheduledAuction.cycleNumber,
         scheduledAt: nextScheduledAuction.scheduledAt!.toISOString(),
       } : null,
+      releaseCountdown,
+      pendingReleases,
       deadline: nextGw.length > 0 ? {
         gameweek: nextGw[0].number,
         timestamp: nextGw[0].deadline?.toISOString() ?? null,

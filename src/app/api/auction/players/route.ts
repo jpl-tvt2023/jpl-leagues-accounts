@@ -6,6 +6,7 @@ import { isSuperAdmin } from "@/lib/privilege";
 import { getRequestSession, sessionTeamIdInLeague } from "@/lib/team-actor";
 import { fetchElementInfo, fetchElementGameweekPoints, fetchBootstrapData } from "@/lib/sports/fpl/api";
 import { fetchClubOwnershipMap } from "@/lib/sports/fpl/teams/rename-rows";
+import { confirmDueReleases } from "@/lib/sports/fpl/formats/auction/process-gameweek";
 
 /**
  * GET /api/auction/players?leagueId=xxx&gameweek=N&page=1&pageSize=50
@@ -49,6 +50,9 @@ export async function GET(request: NextRequest) {
   if (!leagueRow.length || leagueRow[0].format !== "auction") {
     return NextResponse.json({ error: "Not an auction league" }, { status: 400 });
   }
+
+  // Released players join the pool at the release deadline; this may be the first request after it.
+  await confirmDueReleases(leagueId).catch((err) => console.error("[auction/players] confirmDueReleases failed:", err));
 
   try {
     // Fetch FPL data (all cached)

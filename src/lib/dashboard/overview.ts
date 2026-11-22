@@ -8,6 +8,7 @@
  */
 
 import { compareSports, sportInfo, type SportInfo } from "../sports";
+import type { ReleaseCountdown } from "../sports/fpl/formats/auction/release-deadline";
 
 export interface FixtureBrief {
   gw: number;
@@ -56,6 +57,11 @@ export interface AuctionStatus {
   lastGw: { gw: number; points: number; rank: number | null } | null;
   /** A live (active/paused) session, or the next scheduled one. */
   auction: { state: "live" | "scheduled"; sessionId: string; at: string | null } | null;
+  /**
+   * This team's releases still waiting to be confirmed, and when they will be (24h before the next
+   * mini-auction; a tentative GW deadline when none is scheduled). Null when nothing is pending.
+   */
+  pendingReleases: { count: number; refund: number; countdown: ReleaseCountdown | null } | null;
 }
 
 export interface ClassicStatus {

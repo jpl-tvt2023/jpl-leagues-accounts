@@ -218,6 +218,13 @@
       "when": 1792051200000,
       "tag": "0030_auction_ownership_history",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1792137600000,
+      "tag": "0031_auction_release_breakdown",
+      "breakpoints": true
     }
   ]
 }

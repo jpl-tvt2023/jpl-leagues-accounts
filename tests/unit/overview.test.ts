@@ -104,7 +104,7 @@ test("auctions: live is urgent, one within a week is worth knowing, later ones a
     card({
       format: "auction",
       hasPartnerSlot: false,
-      status: { kind: "auction", rank: 1, of: 8, totalPoints: 300, purse: 5_000_000, squadSize: 15, lastGw: null, auction: { state, sessionId: "s", at } },
+      status: { kind: "auction", rank: 1, of: 8, totalPoints: 300, purse: 5_000_000, squadSize: 15, lastGw: null, auction: { state, sessionId: "s", at }, pendingReleases: null },
     });
   const live = auction("live", null);
   const soon = auction("scheduled", inHours(48));
@@ -133,7 +133,7 @@ test("admins see waiting join requests; their own pending requests show as not u
 test("urgent to-dos come first, soonest deadline first", () => {
   const late = card({ status: h2h({ captain: { gw: 8, deadline: inHours(20), set: false } }) });
   const early = card({ status: h2h({ captain: { gw: 8, deadline: inHours(2), set: false } }) });
-  const info = card({ format: "auction", hasPartnerSlot: false, status: { kind: "auction", rank: 1, of: 8, totalPoints: 0, purse: 0, squadSize: 0, lastGw: null, auction: { state: "scheduled", sessionId: "s", at: inHours(1) } } });
+  const info = card({ format: "auction", hasPartnerSlot: false, status: { kind: "auction", rank: 1, of: 8, totalPoints: 0, purse: 0, squadSize: 0, lastGw: null, auction: { state: "scheduled", sessionId: "s", at: inHours(1) }, pendingReleases: null } });
   const todo = buildOverview(input({ cards: [late, info, early] })).todo;
   assert.deepEqual(todo.map((t) => t.leagueName), [early.name, late.name, info.name]);
 });
