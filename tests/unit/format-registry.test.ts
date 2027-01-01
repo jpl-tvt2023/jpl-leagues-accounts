@@ -9,6 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CRICKET_AUCTION_FORMAT,
+  CRICKET_SIMPLE_FORMAT,
   NON_GAMEWEEK_FORMATS,
   SPORTS,
   formatBelongsToSport,
@@ -21,12 +22,14 @@ import {
 import { cricketRedirectTarget } from "../../src/lib/sports/cricket/routes";
 import { sportInfo } from "../../src/lib/sports";
 import { buildNavModel } from "../../src/lib/nav-links";
+import { getFormatPalette } from "../../src/lib/format-palette";
 
 test("FPL formats run on gameweeks; fpl-classic and cricket don't", () => {
   for (const f of ["tvt", "continental-championship", "auction"]) assert.equal(usesGameweeks(f), true, f);
   assert.equal(usesGameweeks("fpl-classic"), false);
   assert.equal(usesGameweeks(CRICKET_AUCTION_FORMAT), false);
-  assert.deepEqual([...NON_GAMEWEEK_FORMATS].sort(), ["cricket-auction", "fpl-classic"]);
+  assert.equal(usesGameweeks(CRICKET_SIMPLE_FORMAT), false);
+  assert.deepEqual([...NON_GAMEWEEK_FORMATS].sort(), ["cricket-auction", "cricket-simple", "fpl-classic"]);
 });
 
 test("cricket is its own sport, named-only setup, one person per team", () => {
@@ -37,8 +40,24 @@ test("cricket is its own sport, named-only setup, one person per team", () => {
   assert.equal(caps.setupMode, "name-only");
   assert.equal(isCricketFormat(CRICKET_AUCTION_FORMAT), true);
   assert.equal(isCricketFormat("auction"), false);
-  assert.deepEqual(formatsForSport("cricket"), [CRICKET_AUCTION_FORMAT]);
+  assert.deepEqual(formatsForSport("cricket"), [CRICKET_SIMPLE_FORMAT, CRICKET_AUCTION_FORMAT]);
   assert.ok(!formatsForSport("fpl").includes(CRICKET_AUCTION_FORMAT));
+});
+
+test("Simple Cricket Auction: a cricket format like Classic, listed first, in the same green", () => {
+  const caps = formatCaps(CRICKET_SIMPLE_FORMAT);
+  assert.equal(caps.sport, "cricket");
+  assert.equal(caps.label, "Simple Cricket Auction");
+  assert.equal(caps.maxTeamMembers, 1);
+  assert.equal(caps.setupMode, "name-only");
+  assert.equal(isCricketFormat(CRICKET_SIMPLE_FORMAT), true);
+  assert.equal(formatBelongsToSport(CRICKET_SIMPLE_FORMAT, "cricket"), true);
+  const simple = getFormatPalette(CRICKET_SIMPLE_FORMAT, null);
+  const classic = getFormatPalette(CRICKET_AUCTION_FORMAT, null);
+  assert.equal(simple.label, "SCA");
+  assert.equal(classic.label, "CCA");
+  assert.equal(simple.pageBg, classic.pageBg);
+  assert.equal(simple.family, "green");
 });
 
 test("every format belongs to exactly one sport, and sport labels come from the registry", () => {

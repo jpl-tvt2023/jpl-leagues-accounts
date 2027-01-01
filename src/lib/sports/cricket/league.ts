@@ -31,7 +31,8 @@ import { playoffMatchesByTeam, playoffState, type PlayoffState } from "./match-c
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface CricketLeagueInfo {
-  league: { id: string; slug: string; name: string; season: string; teamSize: number };
+  /** `format` is "cricket-simple" or "cricket-auction" (Classic). */
+  league: { id: string; slug: string; name: string; season: string; format: string; teamSize: number };
   tournament: { id: string; name: string; kind: "league" | "window"; dataVersion: number };
   config: {
     purse: number;
@@ -67,7 +68,7 @@ export async function loadCricketLeague(ref: string): Promise<CricketLeagueInfo 
   if (!row || !isCricketFormat(row.format)) return null;
   const c = row.config;
   return {
-    league: { id: row.id, slug: row.slug, name: row.name, season: row.season, teamSize: row.teamSize },
+    league: { id: row.id, slug: row.slug, name: row.name, season: row.season, format: row.format, teamSize: row.teamSize },
     tournament: row.tournament,
     config: {
       purse: c.purse,

@@ -22,14 +22,18 @@ export const TVT_FORMAT = "tvt";
 export const CONTINENTAL_FORMAT = "continental-championship";
 export const FPL_AUCTION_FORMAT = "auction";
 export const FPL_CLASSIC_FORMAT = "fpl-classic";
+/** Classic Cricket Auction: a franchise auction (with a synergy boost) and then a player auction. */
 export const CRICKET_AUCTION_FORMAT = "cricket-auction";
+/** Simple Cricket Auction: one player auction, no franchises and no synergy. */
+export const CRICKET_SIMPLE_FORMAT = "cricket-simple";
 
 export type LeagueFormat =
   | typeof TVT_FORMAT
   | typeof CONTINENTAL_FORMAT
   | typeof FPL_AUCTION_FORMAT
   | typeof FPL_CLASSIC_FORMAT
-  | typeof CRICKET_AUCTION_FORMAT;
+  | typeof CRICKET_AUCTION_FORMAT
+  | typeof CRICKET_SIMPLE_FORMAT;
 
 export type Sport = "fpl" | "cricket";
 
@@ -43,7 +47,7 @@ export interface SportDef {
 
 export const SPORTS: Record<Sport, SportDef> = {
   fpl: { label: "Football", icon: "⚽", formats: [TVT_FORMAT, CONTINENTAL_FORMAT, FPL_AUCTION_FORMAT, FPL_CLASSIC_FORMAT] },
-  cricket: { label: "Cricket", icon: "🏏", formats: [CRICKET_AUCTION_FORMAT] },
+  cricket: { label: "Cricket", icon: "🏏", formats: [CRICKET_SIMPLE_FORMAT, CRICKET_AUCTION_FORMAT] },
 };
 
 export function isKnownSport(sport: string | null | undefined): sport is Sport {
@@ -78,6 +82,7 @@ const CAPS: Record<LeagueFormat, Caps> = {
   [FPL_AUCTION_FORMAT]: { label: "Auction", usesGameweeks: true, maxTeamMembers: 1, setupMode: "name-only" },
   [FPL_CLASSIC_FORMAT]: { label: "FPL Classic", usesGameweeks: false, maxTeamMembers: 1, setupMode: "none" },
   [CRICKET_AUCTION_FORMAT]: { label: "Classic Cricket Auction", usesGameweeks: false, maxTeamMembers: 1, setupMode: "name-only" },
+  [CRICKET_SIMPLE_FORMAT]: { label: "Simple Cricket Auction", usesGameweeks: false, maxTeamMembers: 1, setupMode: "name-only" },
 };
 
 /** Format → its sport, from SPORTS (each format belongs to exactly one sport). */

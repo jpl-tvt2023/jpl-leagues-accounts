@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { formatLakhs } from "@/lib/format/currency";
-import { ROLES, ROLE_LABELS, squadRulesErrors, type SquadRules } from "@/lib/sports/cricket/squad-rules";
-import type { CricketLeagueSettings } from "@/lib/sports/cricket/league-settings";
+import { ROLES, ROLE_LABELS, SIMPLE_SQUAD_RULES, copySquadRules, isSizeOnly, squadRulesErrors, type SquadRules } from "@/lib/sports/cricket/squad-rules";
+import { franchisesAllowed, type CricketLeagueSettings } from "@/lib/sports/cricket/league-settings";
 
 interface TournamentOption {
   id: string;
@@ -59,14 +59,19 @@ function NumberField({
 /**
  * A cricket league's settings: tournament, purse, squad rules, franchise auction and timers.
  * `tournamentLocked` hides the tournament picker (it can't change once a league exists).
+ *
+ * A Simple league (`format = "cricket-simple"`) has no franchise section, and its squad is one
+ * "Players per squad" number unless the admin opens "Add squad rules".
  */
 export function CricketSettingsForm({
+  format,
   value,
   onChange,
   managers,
   onManagers,
   tournamentLocked = false,
 }: {
+  format: string;
   value: CricketLeagueSettings;
   onChange: (next: CricketLeagueSettings) => void;
   /** Number of managers; omitted where it can't be edited (the admin console). */
@@ -92,6 +97,10 @@ export function CricketSettingsForm({
   const rules = value.squadRules;
   const setRules = (patch: Partial<SquadRules>) => onChange({ ...value, squadRules: { ...rules, ...patch } });
   const ruleErrors = squadRulesErrors(rules);
+  const withFranchises = franchisesAllowed(format);
+  // Simple: just a squad size until the admin asks for more. Open when the rules already say more.
+  const [rulesOpen, setRulesOpen] = useState(() => withFranchises || !isSizeOnly(value.squadRules));
+  const showFullRules = withFranchises || rulesOpen;
 
   return (
     <div className="space-y-5">
@@ -143,6 +152,37 @@ export function CricketSettingsForm({
 
       <fieldset className="rounded-xl border border-white/10 p-4">
         <legend className="px-1 text-sm font-semibold text-white">Squad</legend>
+        {!showFullRules ? (
+          <div className="flex flex-wrap items-end gap-4">
+            <div className="w-48">
+              <NumberField
+                label="Players per squad"
+                value={rules.maxSize}
+                min={1}
+                hint="Any mix of batters, bowlers, all-rounders and keepers"
+                onChange={(v) => setRules({ minSize: v ?? 1, maxSize: v ?? 1 })}
+              />
+            </div>
+            <button type="button" onClick={() => setRulesOpen(true)} className="mb-6 text-sm text-green-300 underline-offset-2 hover:underline">
+              Add squad rules
+            </button>
+          </div>
+        ) : (
+        <>
+        {!withFranchises && (
+          <div className="mb-3 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setRulesOpen(false);
+                onChange({ ...value, squadRules: { ...copySquadRules(SIMPLE_SQUAD_RULES), minSize: rules.maxSize, maxSize: rules.maxSize } });
+              }}
+              className="text-xs text-gray-400 underline-offset-2 hover:text-white hover:underline"
+            >
+              Remove squad rules (just a squad size)
+            </button>
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-4">
           <NumberField label="Min players" value={rules.minSize} min={1} onChange={(v) => setRules({ minSize: v ?? 1 })} />
           <NumberField label="Max players" value={rules.maxSize} min={1} onChange={(v) => setRules({ maxSize: v ?? 1 })} />
@@ -172,6 +212,8 @@ export function CricketSettingsForm({
             </div>
           ))}
         </div>
+        </>
+        )}
         {ruleErrors.length > 0 && (
           <ul className="mt-3 space-y-1 text-xs text-red-300">
             {ruleErrors.map((e) => (
@@ -181,6 +223,7 @@ export function CricketSettingsForm({
         )}
       </fieldset>
 
+      {withFranchises && (
       <fieldset className="rounded-xl border border-white/10 p-4">
         <legend className="px-1 text-sm font-semibold text-white">Franchise auction</legend>
         <label className={`flex items-start gap-3 text-sm ${tournament && tournament.kind !== "league" ? "opacity-50" : ""}`}>
@@ -207,6 +250,7 @@ export function CricketSettingsForm({
           </div>
         )}
       </fieldset>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <NumberField

@@ -17,8 +17,8 @@ import {
   roundUpToLadder,
   squadStateOf,
 } from "../../src/lib/sports/cricket/auction/rules";
-import { DEFAULT_SQUAD_RULES, parseSquadRules, squadRulesErrors, type SquadRules } from "../../src/lib/sports/cricket/squad-rules";
-import { validateCricketSettings, defaultCricketSettings } from "../../src/lib/sports/cricket/league-settings";
+import { DEFAULT_SQUAD_RULES, SIMPLE_SQUAD_RULES, isSizeOnly, parseSquadRules, squadRulesErrors, type SquadRules } from "../../src/lib/sports/cricket/squad-rules";
+import { validateCricketSettings, defaultCricketSettings, franchisesAllowed, carryOverAllowed } from "../../src/lib/sports/cricket/league-settings";
 
 test("bid ladder: +5 L under 1 Cr, +10 L to 2 Cr, +20 L to 5 Cr, +25 L above", () => {
   assert.deepEqual([bidStep(20), bidStep(95), bidStep(100), bidStep(190), bidStep(200), bidStep(480), bidStep(500), bidStep(2000)], [5, 5, 10, 10, 20, 20, 25, 25]);
@@ -102,4 +102,54 @@ test("league settings: a window tournament can't run a franchise auction", () =>
   assert.equal(w.ok, false);
   assert.equal(validateCricketSettings({ ...s, franchiseAuctionEnabled: false }, { tournamentKind: "window" }).ok, true);
   assert.equal(validateCricketSettings(s, { tournamentKind: null }).ok, false);
+});
+
+test("league settings: a Simple league never has franchises or a boost, whatever the request says", () => {
+  const d = defaultCricketSettings("t1", "cricket-simple");
+  assert.equal(d.franchiseAuctionEnabled, false);
+  assert.equal(d.franchiseBoostPercent, 0);
+  assert.equal(isSizeOnly(d.squadRules), true);
+  assert.deepEqual(d.squadRules, SIMPLE_SQUAD_RULES);
+  // A copy: editing the defaults must never change the shared constant.
+  d.squadRules.roleMin.WK = 3;
+  assert.equal(SIMPLE_SQUAD_RULES.roleMin.WK, 0);
+
+  const forced = validateCricketSettings(
+    { ...defaultCricketSettings("t1", "cricket-simple"), franchiseAuctionEnabled: true, franchiseBoostPercent: 900 },
+    { tournamentKind: "league", format: "cricket-simple" },
+  );
+  assert.equal(forced.ok, true);
+  if (forced.ok) {
+    assert.equal(forced.value.franchiseAuctionEnabled, false);
+    assert.equal(forced.value.franchiseBoostPercent, 0);
+    assert.equal(isSizeOnly(forced.value.squadRules), true);
+  }
+  assert.equal(franchisesAllowed("cricket-simple"), false);
+  assert.equal(franchisesAllowed("cricket-auction"), true);
+  assert.equal(carryOverAllowed("cricket-simple"), true);
+  assert.equal(carryOverAllowed("cricket-auction"), false);
+});
+
+test("league settings: the boost is only checked when the franchise auction is on", () => {
+  const classic = defaultCricketSettings("t1");
+  assert.equal(classic.franchiseAuctionEnabled, true);
+  assert.equal(classic.franchiseBoostPercent, 20);
+  assert.equal(validateCricketSettings({ ...classic, franchiseBoostPercent: 900 }, { tournamentKind: "league" }).ok, false);
+  const off = validateCricketSettings({ ...classic, franchiseAuctionEnabled: false, franchiseBoostPercent: 900 }, { tournamentKind: "league" });
+  assert.equal(off.ok, true);
+  if (off.ok) assert.equal(off.value.franchiseBoostPercent, 0);
+  // A Classic league that turns franchises off keeps a valid boost for when it turns them back on.
+  const kept = validateCricketSettings({ ...classic, franchiseAuctionEnabled: false, franchiseBoostPercent: 35 }, { tournamentKind: "league" });
+  assert.equal(kept.ok && kept.value.franchiseBoostPercent, 35);
+});
+
+test("squad rules: size-only means one exact size and no other limits", () => {
+  assert.equal(isSizeOnly(SIMPLE_SQUAD_RULES), true);
+  assert.equal(isSizeOnly(DEFAULT_SQUAD_RULES), false);
+  assert.equal(isSizeOnly({ ...SIMPLE_SQUAD_RULES, maxSize: 16 }), false);
+  assert.equal(isSizeOnly({ ...SIMPLE_SQUAD_RULES, maxOverseas: 4 }), false);
+  assert.equal(isSizeOnly({ ...SIMPLE_SQUAD_RULES, roleMax: { ...SIMPLE_SQUAD_RULES.roleMax, WK: 2 } }), false);
+  assert.deepEqual(squadRulesErrors(SIMPLE_SQUAD_RULES), []);
+  // Stored Simple rules round-trip: explicit zeros are kept, not refilled from the Classic defaults.
+  assert.deepEqual(parseSquadRules(JSON.stringify(SIMPLE_SQUAD_RULES)), SIMPLE_SQUAD_RULES);
 });

@@ -273,8 +273,8 @@ export async function POST(request: NextRequest) {
     }
     resolvedName = classicPayload.league.name;
   } else if (isCricketFormat(format)) {
-    // Classic Cricket Auction: managers are placeholder teams like the FPL auction; everything
-    // cricket-specific lives in cricket_league_config / cricket_team_state (inserted below).
+    // Simple and Classic Cricket Auction: managers are placeholder teams like the FPL auction;
+    // everything cricket-specific lives in cricket_league_config / cricket_team_state (inserted below).
     resolvedTeamSize = teamSize ?? 10;
     if (!Number.isInteger(resolvedTeamSize) || resolvedTeamSize < 2 || resolvedTeamSize > MAX_CRICKET_MANAGERS) {
       return NextResponse.json({ error: `Number of managers must be between 2 and ${MAX_CRICKET_MANAGERS}` }, { status: 400 });
@@ -284,7 +284,7 @@ export async function POST(request: NextRequest) {
     resolvedEnabledChips = [];
     const tournamentId = typeof cricket?.tournamentId === "string" ? cricket.tournamentId : "";
     const tournament = tournamentId ? await getTournament(tournamentId) : null;
-    const check = validateCricketSettings(cricket, { tournamentKind: tournament?.kind ?? null });
+    const check = validateCricketSettings(cricket, { tournamentKind: tournament?.kind ?? null, format });
     if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400 });
     cricketSettings = check.value;
   } else {

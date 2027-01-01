@@ -35,7 +35,7 @@ const ctl = "rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold
 const ctlPrimary = "rounded-lg bg-green-500 px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-green-400 disabled:opacity-40";
 
 interface Extras {
-  league: { slug: string; name: string };
+  league: { slug: string; name: string; format: string };
   sessionId: string | null;
   events: TurnEvent[];
   short: Array<{ teamId: string; name: string; needed: number }>;
@@ -83,15 +83,17 @@ export default function CricketHostRoomPage() {
     window.location.href = "/signin";
   };
 
+  // Both cricket formats share the green palette; only the badge says which one this is.
+  const palette = getFormatPalette(extras?.league.format ?? CRICKET_AUCTION_FORMAT, null);
   return (
     <div className={`min-h-screen ${CRICKET_BG}`} data-pull-refresh="off">
       <AppNav
         // The minimal nav only offers a way back out (to the console, by slug once it's known).
-        context={{ surface: "admin-league", leagueId: extras?.league.slug ?? leagueId, format: CRICKET_AUCTION_FORMAT, isSuperadminViewer: false, variant: "minimal" }}
+        context={{ surface: "admin-league", leagueId: extras?.league.slug ?? leagueId, format: extras?.league.format ?? CRICKET_AUCTION_FORMAT, isSuperadminViewer: false, variant: "minimal" }}
         activeKey=""
         brandHref="/admin"
         brandLabel="Host room"
-        brandBadge={{ label: "CCA", bgClass: "bg-green-500/20", textClass: "text-green-200" }}
+        brandBadge={{ label: palette.label, bgClass: palette.badgeBg, textClass: palette.badgeText }}
         onSignOut={handleSignOut}
       />
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">

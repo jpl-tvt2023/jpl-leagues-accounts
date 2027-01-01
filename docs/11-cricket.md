@@ -1,13 +1,23 @@
-# 11 · Cricket — the Classic Cricket Auction
+# 11 · Cricket — the Simple and Classic Cricket Auction
 
 Cricket is its own sport module. It shares only the generic league plumbing with football (`leagues`,
 team identity and membership, auth, the UI shell); its logic lives in `src/lib/sports/cricket/`, its
 tables in `src/lib/db/schema-cricket.ts`, its pages under `src/app/[leagueSlug]/cricket/`. The FPL
 code is untouched by it.
 
-The one format so far is **Classic Cricket Auction** (`format = "cricket-auction"`, `sport = "cricket"`):
-managers build squads of real players in live auctions, every squad player scores their fantasy points
-from every match, and the highest total wins. No captains, no transfers, no gameweeks.
+There are two formats (`sport = "cricket"`), in the create wizard's order:
+
+- **Simple Cricket Auction** (`format = "cricket-simple"`): one player auction. Managers buy a squad of
+  N players, every squad player scores, the highest total wins. No franchises and no synergy: the
+  franchise switch is forced off and the boost to 0 (`validateCricketSettings`). Only a Simple league
+  can bring in squads from a league already running (carry-over, below).
+- **Classic Cricket Auction** (`format = "cricket-auction"`): a franchise auction first, then the
+  player auction; players from the franchise a manager owns score a synergy boost.
+
+Both run on the same engine, tables and pages: managers build squads of real players in live
+auctions, every squad player scores their fantasy points from every match, and the highest total
+wins. No captains, no transfers, no gameweeks. Both use the cricket green (`format-palette.ts`; the
+badge reads SCA or CCA), and labels come from the registry (`formatCaps(format).label`).
 
 ## Data: tournaments and uploads
 
@@ -76,9 +86,15 @@ the Cricket dashboard's **Tournaments** tab (`/superadmin/cricket?tab=tournament
 
 Set in the create wizard (`components/cricket/CricketSettingsForm.tsx`) and the league console's
 Settings tab: tournament (fixed), purse, squad rules (min/max size, role min/max, max per real team,
-max overseas — `squad-rules.ts`), franchise auction on/off (league tournaments only) and boost %, penalty
-redeem price, bid and nomination timers. Everything but the timers locks once any auction session
-exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "₹2 Cr").
+max overseas — `squad-rules.ts`), franchise auction on/off (Classic on league tournaments only) and
+boost %, penalty redeem price, bid and nomination timers. Everything but the timers locks once any
+auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "₹2 Cr").
+
+- **Simple** defaults to a squad size only (`SIMPLE_SQUAD_RULES`: exactly 15, any mix of roles), shown
+  as one "Players per squad" field; **Add squad rules** opens the full set (role, per-team and overseas
+  limits, a min–max range) and **Remove squad rules** goes back to a size. It has no franchise section.
+- **Classic** defaults to 15–18 players with role minimums (`DEFAULT_SQUAD_RULES`), franchises on and a
+  20 % boost. The boost is only checked while the franchise auction is on.
 
 ## Auctions (`src/lib/sports/cricket/auction/`)
 

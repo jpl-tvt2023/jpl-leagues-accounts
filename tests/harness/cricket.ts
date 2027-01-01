@@ -161,26 +161,40 @@ export const MINI_SQUAD_RULES = {
   maxOverseas: null,
 };
 
-/** A Classic Cricket Auction league on `tournamentId` (signed in as the superadmin). */
+/** A Simple league's squad for the mini dataset: exactly 4 players, any mix of roles. */
+export const MINI_SIMPLE_SQUAD_RULES = {
+  minSize: 4,
+  maxSize: 4,
+  roleMin: { WK: 0, BAT: 0, AR: 0, BOWL: 0 },
+  roleMax: { WK: null, BAT: null, AR: null, BOWL: null },
+  maxPerRealTeam: null,
+  maxOverseas: null,
+};
+
+/**
+ * A cricket league on `tournamentId` (signed in as the superadmin): Classic Cricket Auction by
+ * default, or `format: "cricket-simple"` for a Simple one (size-only squads, no franchises).
+ */
 export async function createCricketAuctionLeague(
   request: APIRequestContext,
-  opts: { tournamentId: string; teams?: number; slug?: string; settings?: Record<string, unknown> },
+  opts: { tournamentId: string; teams?: number; slug?: string; format?: "cricket-auction" | "cricket-simple"; settings?: Record<string, unknown> },
 ): Promise<CricketLeagueRef> {
   const slug = opts.slug ?? `ck-${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2, 4)}`;
+  const simple = opts.format === "cricket-simple";
   const res = await request.post("/api/superadmin/leagues", {
     data: {
       slug,
       name: `Cricket ${slug}`,
       sport: "cricket",
-      format: "cricket-auction",
+      format: opts.format ?? "cricket-auction",
       season: "2026",
       teamSize: opts.teams ?? 4,
       cricket: {
         tournamentId: opts.tournamentId,
         purse: 1000,
-        squadRules: MINI_SQUAD_RULES,
-        franchiseAuctionEnabled: true,
-        franchiseBoostPercent: 20,
+        squadRules: simple ? MINI_SIMPLE_SQUAD_RULES : MINI_SQUAD_RULES,
+        franchiseAuctionEnabled: !simple,
+        franchiseBoostPercent: simple ? 0 : 20,
         penaltyRedeemPrice: 25,
         bidTimerSeconds: 20,
         nominationTimeoutSeconds: 60,

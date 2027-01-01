@@ -60,7 +60,7 @@ export async function updateCricketSettings(leagueId: string, input: unknown): P
   const info = await requireCricketLeague(leagueId);
   // The tournament can't change: squads, prices and franchises all refer to its players and teams.
   const body = { ...(input as Record<string, unknown>), tournamentId: info.tournament.id };
-  const check = validateCricketSettings(body, { tournamentKind: info.tournament.kind });
+  const check = validateCricketSettings(body, { tournamentKind: info.tournament.kind, format: info.league.format });
   if (!check.ok) throw new CricketAdminError(check.error, 400);
   const next = check.value;
   const current = settingsOf(info);

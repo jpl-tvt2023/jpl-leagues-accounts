@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useLeague } from "@/lib/league-context";
 import { formatLakhs } from "@/lib/format/currency";
 import { ROLES, ROLE_LABELS } from "@/lib/sports/cricket/squad-rules";
+import { formatCaps } from "@/lib/sports/registry";
 import { CricketShell, Card } from "../_components/CricketShell";
 import { useCricketLeague } from "../_components/useCricketLeague";
 
@@ -26,7 +27,7 @@ export default function CricketRulesPage() {
   const r = c?.squadRules;
 
   return (
-    <CricketShell currentPage="rules" title="Rules" subtitle={data && `Classic Cricket Auction · ${data.tournament.name}`} loading={!data} error={error}>
+    <CricketShell currentPage="rules" title="Rules" subtitle={data && `${formatCaps(league.format).label} · ${data.tournament.name}`} loading={!data} error={error}>
       {data && c && r && (
         <div className="space-y-4">
           <Section n="A" title="The league">

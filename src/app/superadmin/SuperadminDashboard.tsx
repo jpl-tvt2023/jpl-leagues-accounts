@@ -158,7 +158,8 @@ const FORMAT_OPTIONS: Record<string, { value: string; label: string; description
     { value: "fpl-classic", label: "FPL Classic (public)", description: "Mirrors an official FPL mini-league — public, read-only, no team logins" },
   ],
   cricket: [
-    { value: "cricket-auction", label: "Classic Cricket Auction", description: "Franchise + player auctions on an uploaded tournament (e.g. IPL) — total points league" },
+    { value: "cricket-simple", label: "Simple Cricket Auction", description: "One player auction on an uploaded tournament (e.g. IPL): buy your squad, every player scores — can also bring in squads from a league already running" },
+    { value: "cricket-auction", label: "Classic Cricket Auction", description: "Franchise + player auctions on an uploaded tournament (e.g. IPL), with a synergy boost for your franchise's players — total points league" },
   ],
 };
 const CHIP_OPTIONS: { code: string; name: string; description: string }[] = [
@@ -1719,7 +1720,7 @@ This overwrites winners that have already been announced. The previous winners a
                               } else if (isCricketFormat(opt.value)) {
                                 // Cricket: settings live in their own form (CricketSettingsForm) on the details step.
                                 setLeagueForm({ ...leagueForm, format: opt.value, teamSize: 10, groupCount: 0, playoffStartGw: 39, enabledChips: [] });
-                                setCricketSettings(defaultCricketSettings());
+                                setCricketSettings(defaultCricketSettings("", opt.value));
                               } else {
                                 setLeagueForm({ ...leagueForm, format: opt.value });
                               }
@@ -2044,6 +2045,7 @@ This overwrites winners that have already been announced. The previous winners a
                       ) : isCricketFormat(leagueForm.format) ? (
                         <div className="sm:col-span-2">
                           <CricketSettingsForm
+                            format={leagueForm.format}
                             value={cricketSettings}
                             onChange={setCricketSettings}
                             managers={leagueForm.teamSize}

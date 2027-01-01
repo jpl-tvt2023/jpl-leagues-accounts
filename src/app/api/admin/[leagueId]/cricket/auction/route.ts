@@ -49,7 +49,7 @@ export async function GET(request: NextRequest) {
   if (!leagueId) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   try {
     const info = await requireCricketLeague(leagueId);
-    const league = { slug: info.league.slug, name: info.league.name };
+    const league = { slug: info.league.slug, name: info.league.name, format: info.league.format };
     if (request.nextUrl.searchParams.get("extras") === "1") {
       const sessions = await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, info.league.id)).orderBy(asc(cricketAuctionSessions.createdAt));
       const current = pickCurrent(sessions);

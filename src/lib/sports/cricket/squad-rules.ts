@@ -38,6 +38,34 @@ export const DEFAULT_SQUAD_RULES: SquadRules = {
   maxOverseas: null,
 };
 
+/**
+ * Simple Cricket Auction's default: just a squad size ("buy 15 players"), any mix of roles. The
+ * admin can still switch role, overseas and per-team limits on.
+ */
+export const SIMPLE_SQUAD_RULES: SquadRules = {
+  minSize: 15,
+  maxSize: 15,
+  roleMin: { WK: 0, BAT: 0, AR: 0, BOWL: 0 },
+  roleMax: { WK: null, BAT: null, AR: null, BOWL: null },
+  maxPerRealTeam: null,
+  maxOverseas: null,
+};
+
+/** A fresh copy of `rules` (the role maps are copied too). */
+export function copySquadRules(rules: SquadRules): SquadRules {
+  return { ...rules, roleMin: { ...rules.roleMin }, roleMax: { ...rules.roleMax } };
+}
+
+/** True when the rules are only a squad size: one exact size, no role, per-team or overseas limits. */
+export function isSizeOnly(rules: SquadRules): boolean {
+  return (
+    rules.minSize === rules.maxSize &&
+    ROLES.every((r) => rules.roleMin[r] === 0 && rules.roleMax[r] === null) &&
+    rules.maxPerRealTeam === null &&
+    rules.maxOverseas === null
+  );
+}
+
 const LIMIT = 100;
 
 function wholeOr(value: unknown, fallback: number): number {

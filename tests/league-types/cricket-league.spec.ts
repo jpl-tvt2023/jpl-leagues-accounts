@@ -178,3 +178,61 @@ test.describe.serial("cricket: league", () => {
     await request.post(`/api/admin/${league.slug}/cricket/complete`, { data: { complete: false } });
   });
 });
+
+test.describe.serial("cricket: simple league", () => {
+  let league: CricketLeagueRef;
+  let tournamentId = "";
+
+  test.beforeAll(async ({ request }) => {
+    await apiSignInSuperadmin(request);
+    tournamentId = (await seedMiniTournament(request, uniqueSlug("sl"))).id;
+    // Asks for a franchise auction on purpose: a Simple league never gets one.
+    league = await createCricketAuctionLeague(request, {
+      tournamentId,
+      format: "cricket-simple",
+      settings: { franchiseAuctionEnabled: true, franchiseBoostPercent: 40 },
+    });
+  });
+
+  test("admin: a Simple league is stored with no franchise auction, no boost and a size-only squad", async () => {
+    const [config] = await testDb().select().from(cricketLeagueConfig).where(eq(cricketLeagueConfig.leagueId, league.id));
+    expect(config).toMatchObject({ tournamentId, purse: 1000, franchiseAuctionEnabled: false, franchiseBoostPercent: 0 });
+    expect(JSON.parse(config.squadRules)).toMatchObject({ minSize: 4, maxSize: 4, roleMin: { WK: 0, BAT: 0, AR: 0, BOWL: 0 } });
+  });
+
+  test("admin: there is no franchise session to create, and settings can't turn franchises on", async ({ request }) => {
+    await apiSignInSuperadmin(request);
+    const franchise = await request.post(`/api/admin/${league.slug}/cricket/auction`, { data: { action: "create", type: "franchise" } });
+    expect(franchise.status()).toBe(400);
+    const cfg = await request.get(`/api/admin/${league.slug}/cricket/config`).then((r) => r.json());
+    expect(cfg.league.format).toBe("cricket-simple");
+    const res = await request.patch(`/api/admin/${league.slug}/cricket/config`, { data: { ...cfg.settings, franchiseAuctionEnabled: true, franchiseBoostPercent: 30 } });
+    expect(res.status(), await res.text()).toBe(200);
+    const after = await res.json();
+    expect(after.settings).toMatchObject({ franchiseAuctionEnabled: false, franchiseBoostPercent: 0 });
+  });
+
+  test("admin: the console names the format and offers only the player auction", async ({ page }) => {
+    await uiSignInSuperadmin(page);
+    await page.goto(`/admin/${league.slug}/cricket`);
+    await expect(page.getByText("Simple Cricket Auction").first()).toBeVisible();
+    await expect(page.getByText("SCA").first()).toBeVisible();
+    await page.getByRole("button", { name: "Auction", exact: true }).click();
+    await expect(page.getByText("+ Franchise auction")).toHaveCount(0);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(page.getByLabel("Players per squad")).toHaveValue("4");
+    await expect(page.getByText("Franchise auction", { exact: true })).toHaveCount(0);
+  });
+
+  test("user: every cricket page renders, in the cricket green", async ({ page }) => {
+    const purple = page.locator('[class*="via-purple-900"], [class*="#38003c"]');
+    for (const p of ["standings", "fixtures", "players", "squads", "rules", "help", "winners", "auction"]) {
+      const res = await page.goto(`/${league.slug}/cricket/${p}`);
+      expect(res?.status(), p).toBeLessThan(400);
+      await expect(page.locator("main h1")).toBeVisible();
+      await expect(purple, p).toHaveCount(0);
+    }
+    await page.goto(`/${league.slug}/cricket/rules`);
+    await expect(page.getByText(/Simple Cricket Auction ·/)).toBeVisible();
+  });
+});

@@ -6,7 +6,7 @@ import Link from "next/link";
 import { AppNav } from "@/components/AppNav";
 import { LoadingScreen } from "@/components/LoadingScreen";
 import { CricketSettingsForm } from "@/components/cricket/CricketSettingsForm";
-import { CRICKET_AUCTION_FORMAT } from "@/lib/sports/registry";
+import { CRICKET_AUCTION_FORMAT, formatCaps } from "@/lib/sports/registry";
 import { getFormatPalette } from "@/lib/format-palette";
 import type { CricketLeagueSettings } from "@/lib/sports/cricket/league-settings";
 import { MembersTab } from "../MembersTab";
@@ -30,7 +30,7 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 interface ConfigPayload {
-  league: { id: string; slug: string; name: string; season: string; teamSize: number };
+  league: { id: string; slug: string; name: string; season: string; format: string; teamSize: number };
   tournament: {
     id: string;
     name: string;
@@ -49,7 +49,7 @@ interface ConfigPayload {
 
 type Message = { type: "success" | "error"; text: string };
 
-/** League admin console for a Classic Cricket Auction league, laid out like the FPL console. */
+/** League admin console for a Simple or Classic Cricket Auction league, laid out like the FPL console. */
 /** The cricket palette's page background (the console matches the league's own pages). */
 const CRICKET_BG = getFormatPalette(CRICKET_AUCTION_FORMAT, null).pageBg;
 
@@ -142,20 +142,23 @@ function CricketAdminConsole() {
   if (!config && !loadError) return <LoadingScreen variant="cricket" bgClass={CRICKET_BG} label="Loading the league console" />;
 
   const t = config?.tournament;
+  // Both cricket formats share the green palette; the badge and the title name the format.
+  const format = config?.league.format ?? CRICKET_AUCTION_FORMAT;
+  const palette = getFormatPalette(format, null);
   return (
     <div className={`min-h-screen ${CRICKET_BG}`}>
       <AppNav
-        context={{ surface: "admin-league", leagueId, format: CRICKET_AUCTION_FORMAT, isSuperadminViewer: isSuperadmin, variant: "full" }}
+        context={{ surface: "admin-league", leagueId, format, isSuperadminViewer: isSuperadmin, variant: "full" }}
         activeKey="admin-dashboard"
         brandHref="/admin"
         brandLabel="Admin Dashboard"
-        brandBadge={{ label: "CCA", bgClass: "bg-green-500/20", textClass: "text-green-200" }}
+        brandBadge={{ label: palette.label, bgClass: palette.badgeBg, textClass: palette.badgeText }}
         onSignOut={handleSignOut}
       />
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
         <header className="mb-6">
           <h1 className="text-2xl font-bold text-white sm:text-3xl">{config?.league.name ?? leagueId}</h1>
-          <p className="mt-1 text-sm text-gray-400">Classic Cricket Auction{t && ` · ${t.name}`}</p>
+          <p className="mt-1 text-sm text-gray-400">{formatCaps(format).label}{t && ` · ${t.name}`}</p>
         </header>
         {loadError && <div className="mb-6 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-red-400">{loadError}</div>}
 
@@ -255,7 +258,7 @@ function CricketAdminConsole() {
                       The auction has started, so only the timers can change now.
                     </p>
                   )}
-                  <CricketSettingsForm value={draft} onChange={setDraft} tournamentLocked />
+                  <CricketSettingsForm format={format} value={draft} onChange={setDraft} tournamentLocked />
                   <button
                     type="button"
                     onClick={save}
