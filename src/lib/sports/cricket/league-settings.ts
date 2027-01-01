@@ -5,7 +5,8 @@
  * Money is in lakhs (100 = ₹1 Cr).
  */
 
-import { DEFAULT_SQUAD_RULES, parseSquadRules, squadRulesErrors, type SquadRules } from "./squad-rules";
+import { CRICKET_AUCTION_FORMAT, CRICKET_SIMPLE_FORMAT } from "../registry";
+import { DEFAULT_SQUAD_RULES, SIMPLE_SQUAD_RULES, copySquadRules, parseSquadRules, squadRulesErrors, type SquadRules } from "./squad-rules";
 
 export interface CricketLeagueSettings {
   tournamentId: string;
@@ -21,13 +22,24 @@ export interface CricketLeagueSettings {
   nominationTimeoutSeconds: number;
 }
 
-export function defaultCricketSettings(tournamentId = ""): CricketLeagueSettings {
+/** Whether a cricket format can have a franchise auction (and so a synergy boost): Classic only. */
+export function franchisesAllowed(format: string | null | undefined): boolean {
+  return format !== CRICKET_SIMPLE_FORMAT;
+}
+
+/** Whether a league of this format can bring in squads and purses from a league already running: Simple only. */
+export function carryOverAllowed(format: string | null | undefined): boolean {
+  return format === CRICKET_SIMPLE_FORMAT;
+}
+
+export function defaultCricketSettings(tournamentId = "", format: string = CRICKET_AUCTION_FORMAT): CricketLeagueSettings {
+  const simple = !franchisesAllowed(format);
   return {
     tournamentId,
     purse: 10_000, // ₹100 Cr
-    squadRules: { ...DEFAULT_SQUAD_RULES, roleMin: { ...DEFAULT_SQUAD_RULES.roleMin }, roleMax: { ...DEFAULT_SQUAD_RULES.roleMax } },
-    franchiseAuctionEnabled: true,
-    franchiseBoostPercent: 20,
+    squadRules: copySquadRules(simple ? SIMPLE_SQUAD_RULES : DEFAULT_SQUAD_RULES),
+    franchiseAuctionEnabled: !simple,
+    franchiseBoostPercent: simple ? 0 : 20,
     penaltyRedeemPrice: 50,
     bidTimerSeconds: 20,
     nominationTimeoutSeconds: 60,
@@ -36,17 +48,27 @@ export function defaultCricketSettings(tournamentId = ""): CricketLeagueSettings
 
 export const MAX_CRICKET_MANAGERS = 30;
 
+/**
+ * The purse a team starts this league's auction with: the league's purse, or — for a team brought
+ * in by the carry-over import — the purse it had left in its old league plus the league's top-up.
+ * Resets and settings changes put every purse back to this.
+ */
+export function openingPurse(carriedPurse: number | null | undefined, config: { purse: number; carryOverTopUp: number }): number {
+  return carriedPurse === null || carriedPurse === undefined ? config.purse : carriedPurse + config.carryOverTopUp;
+}
+
 function wholeIn(value: unknown, min: number, max: number): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : null;
 }
 
 /**
  * Check settings from a request. `tournamentKind` decides whether a franchise auction is possible
- * (only "league" tournaments have franchises).
+ * (only "league" tournaments have franchises); so does `format` — a Simple league never has one, so
+ * its franchise switch is forced off and its boost to 0 whatever the request says.
  */
 export function validateCricketSettings(
   input: unknown,
-  ctx: { tournamentKind: "league" | "window" | null },
+  ctx: { tournamentKind: "league" | "window" | null; format?: string | null },
 ): { ok: true; value: CricketLeagueSettings } | { ok: false; error: string } {
   if (!input || typeof input !== "object") return { ok: false, error: "Cricket settings are required" };
   const o = input as Record<string, unknown>;
@@ -56,8 +78,12 @@ export function validateCricketSettings(
 
   const purse = wholeIn(o.purse, 1, 1_000_000);
   if (purse === null) return { ok: false, error: "Purse must be a whole number of lakhs, at least 1" };
-  const boost = typeof o.franchiseBoostPercent === "number" && o.franchiseBoostPercent >= 0 && o.franchiseBoostPercent <= 500 ? o.franchiseBoostPercent : null;
-  if (boost === null) return { ok: false, error: "Franchise boost must be between 0 and 500 %" };
+  const allowFranchises = franchisesAllowed(ctx.format);
+  const franchise = allowFranchises && o.franchiseAuctionEnabled === true;
+  const boostOk = typeof o.franchiseBoostPercent === "number" && o.franchiseBoostPercent >= 0 && o.franchiseBoostPercent <= 500;
+  // The boost only matters with a franchise auction; without one a bad or missing value is just kept at 0.
+  if (franchise && !boostOk) return { ok: false, error: "Franchise boost must be between 0 and 500 %" };
+  const boost = !allowFranchises ? 0 : boostOk ? (o.franchiseBoostPercent as number) : 0;
   const redeem = wholeIn(o.penaltyRedeemPrice, 0, 1_000_000);
   if (redeem === null) return { ok: false, error: "Penalty redeem price must be a whole number of lakhs" };
   const bidTimer = wholeIn(o.bidTimerSeconds ?? 20, 5, 600);
@@ -65,7 +91,6 @@ export function validateCricketSettings(
   const nominationTimer = wholeIn(o.nominationTimeoutSeconds ?? 60, 10, 3600);
   if (nominationTimer === null) return { ok: false, error: "Nomination timer must be 10–3600 seconds" };
 
-  const franchise = o.franchiseAuctionEnabled === true;
   if (franchise && ctx.tournamentKind !== "league") {
     return { ok: false, error: "Only league tournaments (like the IPL) have franchises to auction" };
   }

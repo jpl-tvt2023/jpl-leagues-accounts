@@ -72,11 +72,11 @@ export function normalizeHeader(header: string): string {
   return header.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-/** Normalised header → field, for one sheet. Exact header names win over aliases. */
-function headerIndex(kind: SheetKind): Map<string, string> {
+/** Normalised header → field, for a list of columns. Exact header names win over aliases. */
+function headerIndex(specs: ColumnSpec[]): Map<string, string> {
   const map = new Map<string, string>();
-  for (const spec of SHEET_COLUMNS[kind]) map.set(normalizeHeader(spec.header), spec.field);
-  for (const spec of SHEET_COLUMNS[kind]) {
+  for (const spec of specs) map.set(normalizeHeader(spec.header), spec.field);
+  for (const spec of specs) {
     for (const alias of spec.aliases) if (!map.has(alias)) map.set(alias, spec.field);
   }
   return map;
@@ -93,7 +93,12 @@ export interface MappedSheet {
 
 /** Map a sheet's raw rows onto field names. */
 export function mapSheet(kind: SheetKind, raws: RawRow[]): MappedSheet {
-  const index = headerIndex(kind);
+  return mapColumns(SHEET_COLUMNS[kind], raws);
+}
+
+/** Map raw rows onto the fields of any list of columns (the upload sheets, the carry-over workbook). */
+export function mapColumns(specs: ColumnSpec[], raws: RawRow[]): MappedSheet {
+  const index = headerIndex(specs);
   const headers = new Set<string>();
   for (const raw of raws) for (const key of Object.keys(raw)) if (key !== "__row") headers.add(key);
 
@@ -106,7 +111,7 @@ export function mapSheet(kind: SheetKind, raws: RawRow[]): MappedSheet {
     else if (!field) unknown.push(h);
   }
   const present = new Set(fieldByHeader.values());
-  const missing = SHEET_COLUMNS[kind].filter((c) => c.required && !present.has(c.field)).map((c) => c.header);
+  const missing = specs.filter((c) => c.required && !present.has(c.field)).map((c) => c.header);
 
   const rows = raws.map((raw) => {
     const values: Record<string, unknown> = {};

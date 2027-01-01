@@ -177,6 +177,22 @@ test("players plan: moving an owned player is an overridable error; deleting one
   ]);
 });
 
+test("players plan: a player a league still holds (a Right to Match) can't be deleted", () => {
+  const base: Omit<ExistingPlayer, "id" | "code" | "name"> = { teamId: 1, role: "BAT", basePrice: 100, overseas: false, matchesTest: 0, matchesOdi: 0, matchesT20: 14 };
+  const plan = planPlayers([{ id: 20, code: "R1", name: "Released", ...base }, { id: 21, code: "F1", name: "Free", ...base }], [], {
+    teamIdByCode: new Map([["MI", 1]]),
+    playersWithPoints: new Set(),
+    ownedPlayerIds: new Set(),
+    heldPlayerIds: new Map([[20, "has a Right to Match (RTM) in a league"]]),
+    auctionStarted: false,
+  });
+  assert.deepEqual(plan.deletes, [21]);
+  assert.deepEqual(
+    plan.issues.map((i) => i.message),
+    ["Released (R1) is missing from the file but has a Right to Match (RTM) in a league"],
+  );
+});
+
 // ─── fixtures ────────────────────────────────────────────────────────────────
 
 test("match formats", () => {

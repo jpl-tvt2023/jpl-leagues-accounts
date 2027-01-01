@@ -29,6 +29,8 @@ async function payload(leagueId: string) {
     settings: settingsOf(info),
     completedAt: info.config.completedAt,
     settingsLocked: sessions > 0,
+    // Carry-over: purses are each team's purse left plus the top-up, not the league purse.
+    carryOver: info.config.carriedOverAt ? { topUp: info.config.carryOverTopUp, carriedOverAt: info.config.carriedOverAt } : null,
   };
 }
 

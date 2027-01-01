@@ -80,10 +80,19 @@ export function squadCap(rules: SquadRules, penaltySlots: number): number {
   return Math.max(0, rules.maxSize - penaltySlots);
 }
 
-/** Players still needed to reach the minimum squad, counting role minimums. */
-export function playersStillNeeded(s: SquadState, rules: SquadRules): number {
+/**
+ * The squad size a team must reach: the minimum, or its reduced cap when penalty slots have pushed
+ * the cap below the minimum — a penalty slot is a place the team can't fill, so a squad one short
+ * for each unredeemed penalty counts as complete ("exactly 15" with one penalty is complete at 14).
+ */
+export function squadTarget(rules: SquadRules, penaltySlots = 0): number {
+  return Math.min(rules.minSize, squadCap(rules, penaltySlots));
+}
+
+/** Players still needed to reach the squad target (see `squadTarget`), counting role minimums. */
+export function playersStillNeeded(s: SquadState, rules: SquadRules, penaltySlots = 0): number {
   const roleShort = ROLES.reduce((sum, r) => sum + Math.max(0, rules.roleMin[r] - s.roleCounts[r]), 0);
-  return Math.max(roleShort, rules.minSize - s.size, 0);
+  return Math.max(roleShort, squadTarget(rules, penaltySlots) - s.size, 0);
 }
 
 /** Whether `player` may join a squad in state `s`. */
@@ -122,10 +131,12 @@ export function maxAffordableBid(opts: {
   purse: number;
   squad: SquadState;
   rules: SquadRules;
+  /** Unredeemed penalty slots: they lower the squad target (see `squadTarget`). */
+  penaltySlots?: number;
   cheapestBasePrice: number;
   addsPlayer: boolean;
 }): number {
-  const needed = playersStillNeeded(opts.squad, opts.rules);
+  const needed = playersStillNeeded(opts.squad, opts.rules, opts.penaltySlots ?? 0);
   const stillNeededAfter = Math.max(0, needed - (opts.addsPlayer ? 1 : 0));
   return opts.purse - stillNeededAfter * opts.cheapestBasePrice;
 }

@@ -8,7 +8,22 @@ import { LeagueNav } from "@/components/LeagueNav";
 import { SlotStatus, type SlotStatusData } from "@/components/SlotStatus";
 import { HelpTip } from "@/components/HelpTip";
 import { useEnforceFormat, useLeague } from "@/lib/league-context";
-import { formatReleaseCycleGws } from "@/lib/sports/fpl/formats/auction/cycle";
+import { creditedRefund } from "@/lib/sports/fpl/formats/auction/economy";
+import {
+  DEADWOOD_GAMES_WINDOW,
+  breakdownFromSnapshot,
+  describeDeadwoodReason,
+  parseDeadwoodReason,
+  type RefundBreakdown,
+} from "@/lib/sports/fpl/formats/auction/release-refund";
+import {
+  RELEASE_DEADLINE_HOURS,
+  describeReleaseConfirmation,
+  type ReleaseCountdown,
+} from "@/lib/sports/fpl/formats/auction/release-deadline";
+import { Sheet } from "@/components/ui/Sheet";
+import { ReleaseRefundBreakdown } from "@/components/auction/ReleaseRefundBreakdown";
+import { ReleaseDeadlineTimer } from "@/components/auction/ReleaseDeadlineTimer";
 import { MAX_SQUAD_SIZE, type SquadCounts } from "@/lib/sports/fpl/formats/auction/squad-rules";
 import { useWishlist } from "@/hooks/useWishlist";
 import { WishlistList } from "@/components/WishlistList";
@@ -23,12 +38,30 @@ interface SquadPlayer {
   totalPoints: number;
   fmv: number;
   releaseRefund?: number | null;
+  releaseFmv?: number | null;
+  deadwoodReason?: string | null;
 }
+
+/** GET /api/auction/release — what releasing this player would refund, and why. */
+interface ReleasePreview {
+  ownershipId: string;
+  playerName: string;
+  breakdown: RefundBreakdown;
+  fplStatus: string | null;
+  lastGames: { round: number; minutes: number }[];
+}
+
+/** "check" only shows the amount; "release" shows the same and asks to confirm. */
+type ReleaseMode = "check" | "release";
 
 interface SquadResponse {
   teamId: string;
   teamName: string;
   leagueId: string;
+  /** When pending releases are confirmed: the release deadline, or a tentative GW deadline. */
+  releaseCountdown: ReleaseCountdown | null;
+  /** Past the release deadline and the auction not yet over — releases can't be marked or cancelled. */
+  releasesClosed: boolean;
   squad: SquadPlayer[];
   activeCount: number;
   deadwoodCount: number;
@@ -127,9 +160,6 @@ function formatCurrency(amount: number): string {
 export default function SquadPage() {
   useEnforceFormat(["auction"]);
   const { league, viewer } = useLeague();
-  // "GW 10/20/30" for a default league, whatever the admin configured otherwise.
-  // Derived rather than hardcoded so this copy can't drift from what the scorer does.
-  const releaseCadence = formatReleaseCycleGws(league.releaseCycleGws);
   const params = useParams();
   const router = useRouter();
   const leagueSlug = params.leagueSlug as string;
@@ -144,6 +174,9 @@ export default function SquadPage() {
   const [session, setSession] = useState<AuctionSession | null>(null);
   const [releasing, setReleasing] = useState<string | null>(null);
   const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [releasePreview, setReleasePreview] = useState<(ReleasePreview & { mode: ReleaseMode }) | null>(null);
+  // Which button is fetching a preview, so only that one reads "Checking…".
+  const [checking, setChecking] = useState<{ ownershipId: string; mode: ReleaseMode } | null>(null);
   const [expandedCard, setExpandedCard] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"squad" | "wishlist">("squad");
   const [wlSearch, setWlSearch] = useState("");
@@ -256,11 +289,34 @@ export default function SquadPage() {
     window.location.href = "/signin";
   };
 
-  // Release is always available in auction leagues — refund credited at next mini-auction start
+  // Release is available until the release deadline, 24h before the next mini-auction; the refund is
+  // credited at that deadline.
   const canRelease = true;
+  const releasesClosed = squadData?.releasesClosed ?? false;
 
-  const handleRelease = async (ownershipId: string, playerName: string) => {
-    if (!confirm(`Mark ${playerName} for release? You will receive a 50% refund, credited to your purse at the start of the next mini-auction. You can cancel the release any time before then.`)) return;
+  // Step 1 (both buttons): price the release and open the dialog — read-only for "check", with a
+  // confirm step for "release". Whether he's deadwood depends on live FPL data, so only the server
+  // can say what the refund will be.
+  const handleRelease = async (ownershipId: string, mode: ReleaseMode) => {
+    setChecking({ ownershipId, mode });
+    setReleaseError(null);
+    try {
+      const res = await fetch(`/api/auction/release?ownershipId=${encodeURIComponent(ownershipId)}`);
+      // A crashed route answers 500 with an empty body — fall back to our own message, not a parse error.
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Couldn't work out the refund — please try again");
+      setReleasePreview({ ...(data as ReleasePreview), mode });
+    } catch (err) {
+      setReleaseError(err instanceof Error ? err.message : "Couldn't work out the refund");
+    } finally {
+      setChecking(null);
+    }
+  };
+
+  // Step 2: the team confirmed in the dialog. The server re-prices and locks the amount.
+  const confirmRelease = async () => {
+    if (!releasePreview) return;
+    const { ownershipId } = releasePreview;
     setReleasing(ownershipId);
     setReleaseError(null);
     try {
@@ -269,12 +325,13 @@ export default function SquadPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ownershipId }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Release failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Release failed — please try again");
       await loadAll();
     } catch (err) {
       setReleaseError(err instanceof Error ? err.message : "Release failed");
     } finally {
+      setReleasePreview(null);
       setReleasing(null);
     }
   };
@@ -289,8 +346,8 @@ export default function SquadPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ownershipId }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Cancel release failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Cancel release failed — please try again");
       await loadAll();
     } catch (err) {
       setReleaseError(err instanceof Error ? err.message : "Cancel release failed");
@@ -301,6 +358,11 @@ export default function SquadPage() {
 
   const fmvSquadValue = squadData?.squad.reduce((sum, p) => sum + p.fmv, 0) ?? 0;
   const oldSquadValue = squadData?.squad.reduce((sum, p) => sum + p.purchasePrice, 0) ?? 0;
+  const pendingReleases = squadData?.squad.filter((p) => p.status === "pending_release") ?? [];
+  const pendingRefundTotal = pendingReleases.reduce(
+    (sum, p) => sum + creditedRefund({ purchasePrice: p.purchasePrice, releaseRefund: p.releaseRefund ?? null }),
+    0
+  );
 
   const wishlistElementIds = useMemo(() => new Set(wishlist.map((w) => w.fplElementId)), [wishlist]);
 
@@ -388,7 +450,7 @@ export default function SquadPage() {
                       </span>
                     )}
                     <span className="rounded-full bg-blue-500/20 text-blue-300 px-3 py-1 border border-blue-500/30 text-xs">
-                      Releases finalized at next mini-auction
+                      {releasesClosed ? "Releases closed until the mini-auction is over" : `Releases confirmed ${RELEASE_DEADLINE_HOURS}h before the mini-auction`}
                     </span>
                   </div>
                 </div>
@@ -405,6 +467,17 @@ export default function SquadPage() {
                 <div title="Sum of current fair-market values (purchase + point appreciation)"><div className="text-[10px] text-gray-400 uppercase mb-0.5">FMV Squad Value</div><div className="font-mono text-white">{formatCurrency(fmvSquadValue)}</div></div>
               </div>
             </div>
+
+            {pendingReleases.length > 0 && (
+              <div className="mb-6 rounded-2xl border border-orange-500/40 bg-orange-500/5 p-4 backdrop-blur">
+                <div className="mb-3 text-sm text-white">
+                  <span className="text-[10px] uppercase tracking-wider text-orange-400 font-bold mr-2">Pending releases</span>
+                  {pendingReleases.length} player{pendingReleases.length === 1 ? "" : "s"} ·{" "}
+                  <span className="font-mono text-green-300">+{formatCurrency(pendingRefundTotal)}</span> to be paid out
+                </div>
+                <ReleaseDeadlineTimer countdown={squadData.releaseCountdown} onDeadline={loadAll} />
+              </div>
+            )}
 
             {releaseError && (
               <div className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
@@ -656,41 +729,65 @@ export default function SquadPage() {
                           <div className="pt-1 text-[10px] uppercase tracking-wider text-yellow-400 font-bold">Deadwood</div>
                         )}
                         {p.status === "pending_release" && (() => {
-                          const refund = p.releaseRefund ?? Math.floor(p.fmv * 0.5);
+                          const snapshot = {
+                            purchasePrice: p.purchasePrice,
+                            releaseRefund: p.releaseRefund ?? null,
+                            releaseFmv: p.releaseFmv ?? null,
+                            deadwoodReason: p.deadwoodReason ?? null,
+                          };
+                          const breakdown = breakdownFromSnapshot(snapshot);
+                          const deadwood = parseDeadwoodReason(p.deadwoodReason);
                           return (
-                          <div
-                            className="pt-1 text-[10px] uppercase tracking-wider text-orange-400 font-bold"
-                            title={`Finalizes at the next ${releaseCadence} boundary. Projected refund: ${formatCurrency(refund)} (50% of FMV at release). Projected forfeit: ${formatCurrency(p.purchasePrice - refund)}. Player continues scoring for you until finalization.`}
-                          >
-                            Pending Release — projected refund {formatCurrency(refund)}
-                          </div>
+                            <div className="pt-2 space-y-2">
+                              <div className="text-[10px] uppercase tracking-wider text-orange-400 font-bold">
+                                Pending Release{deadwood ? " · Deadwood" : ""} — refund {formatCurrency(creditedRefund(snapshot))}
+                              </div>
+                              {deadwood && (
+                                <div className="text-[11px] text-yellow-300">Deadwood: {describeDeadwoodReason(deadwood)}</div>
+                              )}
+                              {breakdown && <ReleaseRefundBreakdown breakdown={breakdown} />}
+                              <div className="text-[11px] text-gray-400">
+                                Amount locked when you marked him. {describeReleaseConfirmation(squadData.releaseCountdown)} He keeps scoring for you until then, and you can cancel until it&apos;s confirmed.
+                              </div>
+                            </div>
                           );
                         })()}
-                        {canRelease && p.status === "active" && (
-                          <button
-                            onClick={(e) => { e.stopPropagation(); handleRelease(p.ownershipId, p.playerName); }}
-                            disabled={releasing === p.ownershipId}
-                            title={`50% of current FMV (${formatCurrency(Math.floor(p.fmv * 0.5))}) credited at ${releaseCadence}. Player keeps scoring until then. Cancellable before finalization.`}
-                            className="mt-2 w-full rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 text-xs font-semibold py-1.5 hover:bg-red-500/30 transition disabled:opacity-50"
-                          >
-                            {releasing === p.ownershipId ? "..." : `Mark for Release (+${formatCurrency(Math.floor(p.fmv * 0.5))})`}
-                          </button>
-                        )}
-                        {canRelease && p.status === "deadwood" && (
-                          <button
-                            onClick={(e) => { e.stopPropagation(); handleRelease(p.ownershipId, p.playerName); }}
-                            disabled={releasing === p.ownershipId}
-                            title={`Release this deadwood player for 50% of current FMV (${formatCurrency(Math.floor(p.fmv * 0.5))}), credited at the next ${releaseCadence} boundary.`}
-                            className="mt-2 w-full rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 text-xs font-semibold py-1.5 hover:bg-red-500/30 transition disabled:opacity-50"
-                          >
-                            {releasing === p.ownershipId ? "..." : `Mark for Release (+${formatCurrency(Math.floor(p.fmv * 0.5))})`}
-                          </button>
-                        )}
+                        {canRelease && (p.status === "active" || p.status === "deadwood") && (() => {
+                          const busy = checking?.ownershipId === p.ownershipId;
+                          return (
+                            <div className="mt-2 flex gap-2">
+                              <button
+                                onClick={(e) => { e.stopPropagation(); handleRelease(p.ownershipId, "check"); }}
+                                disabled={busy}
+                                title="See exactly what you'd get back and how it's worked out. Nothing is released."
+                                className="flex-1 rounded-lg bg-white/10 border border-white/20 text-white text-xs font-semibold py-1.5 hover:bg-white/20 transition disabled:opacity-50"
+                              >
+                                {busy && checking?.mode === "check" ? "Checking…" : "Check release amount"}
+                              </button>
+                              <button
+                                onClick={(e) => { e.stopPropagation(); handleRelease(p.ownershipId, "release"); }}
+                                disabled={busy || releasesClosed}
+                                title={
+                                  releasesClosed
+                                    ? `Releases closed ${RELEASE_DEADLINE_HOURS} hours before the mini-auction — they reopen once it's over.`
+                                    : "Shows the refund breakdown, then asks you to confirm the release."
+                                }
+                                className="flex-1 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 text-xs font-semibold py-1.5 hover:bg-red-500/30 transition disabled:opacity-50"
+                              >
+                                {busy && checking?.mode === "release" ? "Checking…" : "Release player"}
+                              </button>
+                            </div>
+                          );
+                        })()}
                         {p.status === "pending_release" && (
                           <button
                             onClick={(e) => { e.stopPropagation(); handleCancelRelease(p.ownershipId, p.playerName); }}
-                            disabled={releasing === p.ownershipId}
-                            title="Cancel the pending release and keep this player — only possible before it finalizes."
+                            disabled={releasing === p.ownershipId || releasesClosed}
+                            title={
+                              releasesClosed
+                                ? "Releases are closed until the mini-auction is over."
+                                : "Cancel the pending release and keep this player — possible until the release is confirmed."
+                            }
                             className="mt-2 w-full rounded-lg bg-white/10 border border-white/20 text-white text-xs font-semibold py-1.5 hover:bg-white/20 transition disabled:opacity-50"
                           >
                             {releasing === p.ownershipId ? "..." : "Cancel Release"}
@@ -718,6 +815,112 @@ export default function SquadPage() {
           </>
         )}
       </div>
+
+      <Sheet
+        open={releasePreview !== null}
+        onClose={() => { if (!releasing) setReleasePreview(null); }}
+        title={
+          !releasePreview
+            ? ""
+            : releasePreview.mode === "check"
+              ? `Release amount: ${releasePreview.playerName}`
+              : `Release ${releasePreview.playerName}?`
+        }
+        description={
+          releasePreview?.mode === "check"
+            ? "What you'd get back if you released him now, and how it's worked out. Nothing has been released."
+            : "Here's exactly what you'd get back, and how it's worked out."
+        }
+        size="md"
+        hideClose
+        footer={releasePreview && (
+          releasePreview.mode === "check" ? (
+            <button
+              type="button"
+              onClick={() => setReleasePreview(null)}
+              className="w-full rounded-lg border border-white/20 bg-white/10 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20"
+            >
+              Close
+            </button>
+          ) : (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setReleasePreview(null)}
+                disabled={releasing !== null}
+                className="flex-1 rounded-lg border border-white/20 bg-white/10 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20 disabled:opacity-50"
+              >
+                Keep him
+              </button>
+              <button
+                type="button"
+                onClick={confirmRelease}
+                disabled={releasing !== null}
+                className="flex-1 rounded-lg border border-red-500/40 bg-red-500/20 py-2.5 text-sm font-semibold text-red-200 transition hover:bg-red-500/30 disabled:opacity-50"
+              >
+                {releasing ? "Releasing…" : `Confirm release (+${formatCurrency(releasePreview.breakdown.refund)})`}
+              </button>
+            </div>
+          )
+        )}
+      >
+        {releasePreview && <ReleaseVerdict preview={releasePreview} countdown={squadData?.releaseCountdown ?? null} />}
+      </Sheet>
+    </div>
+  );
+}
+
+/** Body of the release dialog: deadwood verdict (with the evidence), refund breakdown, timing. */
+function ReleaseVerdict({ preview, countdown }: { preview: ReleasePreview & { mode: ReleaseMode }; countdown: ReleaseCountdown | null }) {
+  const { breakdown, lastGames } = preview;
+  const deadwood = breakdown.deadwoodReason;
+  const minutesPlayed = lastGames.reduce((s, g) => s + g.minutes, 0);
+
+  let verdict: string;
+  if (deadwood) {
+    verdict = `Deadwood — ${describeDeadwoodReason(deadwood)}. You get the 80% rate.`;
+  } else if (lastGames.length < DEADWOOD_GAMES_WINDOW) {
+    verdict = `Standard release — only ${lastGames.length} finished game${lastGames.length === 1 ? "" : "s"} on record, and deadwood needs ${DEADWOOD_GAMES_WINDOW} in a row without minutes.`;
+  } else {
+    verdict = `Standard release — he played ${minutesPlayed} minute${minutesPlayed === 1 ? "" : "s"} in his last ${DEADWOOD_GAMES_WINDOW} games.`;
+  }
+
+  return (
+    <div className="space-y-4 text-sm">
+      <div className={`rounded-xl border p-3 ${deadwood ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-200" : "border-white/10 bg-white/5 text-gray-200"}`}>
+        <p>{verdict}</p>
+        {lastGames.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5" aria-label={`Minutes in his last ${lastGames.length} games, newest first`}>
+            {lastGames.map((g, i) => (
+              <span key={i} className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${g.minutes === 0 ? "bg-white/5 text-gray-400" : "bg-green-500/15 text-green-300"}`}>
+                GW{g.round}: {g.minutes}&apos;
+              </span>
+            ))}
+          </div>
+        )}
+        <p className="mt-2 text-[11px] text-gray-400">
+          Deadwood (80% rate) = no minutes in his last {DEADWOOD_GAMES_WINDOW} games, or FPL lists him as unavailable (transferred or loaned out). Otherwise the standard 50% rate applies.
+        </p>
+      </div>
+
+      <div className="rounded-xl border border-white/10 bg-white/5 p-3">
+        <ReleaseRefundBreakdown breakdown={breakdown} />
+      </div>
+
+      {/* When the money lands — the same countdown as the squad page, so "if I release now" has a time. */}
+      <div className="rounded-xl border border-white/10 bg-white/5 p-3">
+        <ReleaseDeadlineTimer countdown={countdown} />
+      </div>
+
+      <ul className="list-disc space-y-1 pl-5 text-xs text-gray-400">
+        {preview.mode === "check" ? (
+          <li>This is today&apos;s amount. If you release him later it&apos;s worked out again then — his FMV and deadwood status can change.</li>
+        ) : (
+          <li>The refund is locked the moment you confirm.</li>
+        )}
+        <li>{describeReleaseConfirmation(countdown)} The refund is credited then and he keeps scoring for you until then.</li>
+        <li>You can mark and cancel releases until that deadline. From then until the auction is over, releases are closed so everyone sees the final player pool.</li>
+      </ul>
     </div>
   );
 }

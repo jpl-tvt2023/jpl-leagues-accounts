@@ -8,11 +8,13 @@ import { ROLES } from "@/lib/sports/cricket/squad-rules";
 import type { LeagueView } from "@/lib/sports/cricket/league";
 import type { RoomState } from "./useAuctionFeed";
 import { PlayerChips } from "./PlayerChips";
+import { orderTableTitle, squadPriceText } from "../view-helpers";
 
 /**
  * The cricket room's nomination order and squad board: ring order, purses, WK / BAT / AR / BOWL
- * counts against the league's minimums, owned franchise, penalty slots and owed make-up turns; a row
- * opens to the team's squad by role.
+ * counts against the league's minimums, owned franchise, penalty slots, owed make-up turns and, with
+ * RTM on, Right to Match cards left; a row opens to the team's squad by role. Before the start its title says whether the admin set the
+ * order (the rows are in that order) or Start draws it.
  */
 export function CricketOrderTable({ theme, state, view }: { theme: RoomTheme; state: RoomState; view: LeagueView | null }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -53,6 +55,14 @@ export function CricketOrderTable({ theme, state, view }: { theme: RoomTheme; st
               +{owedTurns} turn
             </span>
           )}
+          {cur?.rtm && (
+            <span
+              title={`${t.rtmCardsLeft} of ${cur.rtm.cards} Right to Match card${cur.rtm.cards === 1 ? "" : "s"} left`}
+              className={`rounded border px-1 text-[9px] font-bold ${t.rtmCardsLeft > 0 ? "border-amber-400/30 bg-amber-400/10 text-amber-200" : "border-white/10 text-gray-500"}`}
+            >
+              RTM {t.rtmCardsLeft}
+            </span>
+          )}
         </>
       ),
       detail:
@@ -72,7 +82,12 @@ export function CricketOrderTable({ theme, state, view }: { theme: RoomTheme; st
                       <div key={p.id} className="flex items-center gap-1.5 rounded bg-white/5 px-2 py-1 text-[11px]">
                         <span className="flex-1 truncate text-white">{p.name}</span>
                         <PlayerChips teamCode={code.get(p.teamId)} overseas={p.overseas} />
-                        <span className="font-mono text-[10px] text-green-400">{formatLakhs(p.price ?? 0)}</span>
+                        {p.retained && (
+                          <span className="rounded border border-white/15 px-1 text-[9px] text-gray-300" title="Retained from last season">
+                            R
+                          </span>
+                        )}
+                        <span className="font-mono text-[10px] text-green-400">{squadPriceText(p, formatLakhs)}</span>
                       </div>
                     ))
                   )}
@@ -84,5 +99,14 @@ export function CricketOrderTable({ theme, state, view }: { theme: RoomTheme; st
     };
   });
 
-  return <OrderTable theme={theme} categoryLabels={[...ROLES]} rows={rows} expandedId={expanded} onToggle={(id) => setExpanded((e) => (e === id ? null : id))} />;
+  return (
+    <OrderTable
+      theme={theme}
+      title={orderTableTitle(cur)}
+      categoryLabels={[...ROLES]}
+      rows={rows}
+      expandedId={expanded}
+      onToggle={(id) => setExpanded((e) => (e === id ? null : id))}
+    />
+  );
 }

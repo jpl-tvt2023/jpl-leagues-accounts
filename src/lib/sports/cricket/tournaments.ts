@@ -16,6 +16,8 @@ import {
   cricketAuctionSessions,
   cricketSquadPlayers,
   cricketFranchiseOwnership,
+  cricketRtmRights,
+  cricketReleases,
   leagues,
   type CricketTournament,
 } from "@/lib/db";
@@ -155,6 +157,8 @@ export interface TournamentUsage {
   auctionStarted: boolean;
   franchiseAuctionStarted: boolean;
   ownedPlayerIds: Set<number>;
+  /** Players a league still points at though nobody owns them, with why (e.g. a Right to Match). */
+  heldPlayerIds: Map<number, string>;
   ownedFranchiseTeamIds: Set<number>;
   /** Linked leagues already marked complete (points changes still recalculate them). */
   completedLeagueNames: string[];
@@ -163,9 +167,9 @@ export interface TournamentUsage {
 export async function loadTournamentUsage(tournamentId: string): Promise<TournamentUsage> {
   const leagueIds = (await db.select({ id: cricketLeagueConfig.leagueId }).from(cricketLeagueConfig).where(eq(cricketLeagueConfig.tournamentId, tournamentId))).map((r) => r.id);
   if (leagueIds.length === 0) {
-    return { auctionStarted: false, franchiseAuctionStarted: false, ownedPlayerIds: new Set(), ownedFranchiseTeamIds: new Set(), completedLeagueNames: [] };
+    return { auctionStarted: false, franchiseAuctionStarted: false, ownedPlayerIds: new Set(), heldPlayerIds: new Map(), ownedFranchiseTeamIds: new Set(), completedLeagueNames: [] };
   }
-  const [sessions, owned, franchises, completed] = await Promise.all([
+  const [sessions, owned, franchises, completed, rights, releases] = await Promise.all([
     db
       .select({ type: cricketAuctionSessions.type })
       .from(cricketAuctionSessions)
@@ -177,11 +181,17 @@ export async function loadTournamentUsage(tournamentId: string): Promise<Tournam
       .from(cricketLeagueConfig)
       .innerJoin(leagues, eq(leagues.id, cricketLeagueConfig.leagueId))
       .where(and(eq(cricketLeagueConfig.tournamentId, tournamentId), isNotNull(cricketLeagueConfig.completedAt))),
+    db.select({ playerId: cricketRtmRights.playerId }).from(cricketRtmRights).where(inArray(cricketRtmRights.leagueId, leagueIds)),
+    db.select({ playerId: cricketReleases.playerId }).from(cricketReleases).where(inArray(cricketReleases.leagueId, leagueIds)),
   ]);
   return {
     auctionStarted: sessions.length > 0,
     franchiseAuctionStarted: sessions.some((s) => s.type === "franchise"),
     ownedPlayerIds: new Set(owned.map((o) => o.playerId)),
+    heldPlayerIds: new Map([
+      ...releases.map((r): [number, string] => [r.playerId, "is released (or marked for release) in a league's Auction 2"]),
+      ...rights.map((r): [number, string] => [r.playerId, "has a Right to Match (RTM) in a league"]),
+    ]),
     ownedFranchiseTeamIds: new Set(franchises.map((f) => f.teamId)),
     completedLeagueNames: completed.map((c) => c.name),
   };

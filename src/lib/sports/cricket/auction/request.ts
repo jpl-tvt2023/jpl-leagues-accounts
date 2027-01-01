@@ -10,13 +10,13 @@ import { loadCricketLeague } from "../league";
 export async function cricketTeamActor(
   request: NextRequest,
   league: unknown,
-): Promise<{ teamId: string; leagueId: string } | { response: NextResponse }> {
+): Promise<{ teamId: string; leagueId: string; userId: string } | { response: NextResponse }> {
   if (typeof league !== "string" || !league) return { response: NextResponse.json({ error: "league is required" }, { status: 400 }) };
   const info = await loadCricketLeague(league);
   if (!info) return { response: NextResponse.json({ error: "Cricket league not found" }, { status: 404 }) };
   const { actor, denial } = await resolveTeamActor(request, { league: info.league.id });
   if (!actor) return { response: teamActorDenied(denial, { forbidden: "You're not on a team in this league" }) };
-  return { teamId: actor.teamId, leagueId: info.league.id };
+  return { teamId: actor.teamId, leagueId: info.league.id, userId: actor.userId };
 }
 
 /** The league's running (active or paused) auction session, if any. */

@@ -4,18 +4,31 @@ import { useState } from "react";
 import { formatLakhs } from "@/lib/format/currency";
 import type { LeagueView } from "@/lib/sports/cricket/league";
 import type { CricketWishlist } from "./useCricketWishlist";
-import { PlayerChips } from "./PlayerChips";
+import { PlayerChips, RtmChip } from "./PlayerChips";
 
 /**
  * Your wishlist, in priority order: add players by search, reorder or remove them. If your
- * nomination timer runs out, the first one you can still buy is nominated for you.
+ * nomination timer runs out, the first one you can still buy is nominated for you. With RTM on, a
+ * released player shows who holds his Right to Match (`rtmHolderOf`).
  */
-export function WishlistTab({ view, wishlist }: { view: LeagueView; wishlist: CricketWishlist }) {
+export function WishlistTab({
+  view,
+  wishlist,
+  rtmHolderOf,
+}: {
+  view: LeagueView;
+  wishlist: CricketWishlist;
+  rtmHolderOf?: (playerId: number) => { name: string; mine: boolean } | null;
+}) {
   const [q, setQ] = useState("");
   const code = (id: number) => view.realTeams.find((t) => t.id === id)?.code;
   const needle = q.trim().toLowerCase();
   const matches = needle ? view.players.filter((p) => !p.ownerTeamId && !wishlist.has(p.id) && p.name.toLowerCase().includes(needle)).slice(0, 8) : [];
   const ids = wishlist.ids;
+  const rtmChip = (playerId: number) => {
+    const holder = rtmHolderOf?.(playerId);
+    return holder ? <RtmChip holderName={holder.name} mine={holder.mine} /> : null;
+  };
 
   return (
     <div>
@@ -35,6 +48,7 @@ export function WishlistTab({ view, wishlist }: { view: LeagueView; wishlist: Cr
               >
                 <PlayerChips role={p.role} teamCode={code(p.teamId)} overseas={p.overseas} />
                 <span className="text-white">{p.name}</span>
+                {rtmChip(p.id)}
                 <span className="ml-auto font-mono text-gray-400">{formatLakhs(p.basePrice)}</span>
               </button>
             </li>
@@ -56,6 +70,7 @@ export function WishlistTab({ view, wishlist }: { view: LeagueView; wishlist: Cr
                 <span className="w-5 text-right text-gray-500">{i + 1}</span>
                 <PlayerChips role={p.role} teamCode={code(p.teamId)} overseas={p.overseas} />
                 <span className={`truncate ${sold ? "text-gray-400 line-through" : "text-white"}`}>{p.name}</span>
+                {!sold && rtmChip(p.id)}
                 <span className="ml-auto flex items-center gap-1 text-gray-400">
                   <button type="button" aria-label={`Move ${p.name} up`} onClick={() => wishlist.move(i, -1)} className="px-1 hover:text-white">
                     ↑

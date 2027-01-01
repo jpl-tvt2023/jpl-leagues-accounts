@@ -156,13 +156,13 @@ export function useAuctionAlerts(signal: AlertSignal, opts: { enabled?: boolean 
     };
   }, []);
 
-  const { myTurn, lotKey, leaderIsMe, lotName } = signal;
+  const { myTurn, lotKey, leaderIsMe, lotName, turnTitle } = signal;
   useEffect(() => {
     if (!enabled) {
       prev.current = null;
       return;
     }
-    const next: AlertSignal = { myTurn, lotKey, leaderIsMe, lotName };
+    const next: AlertSignal = { myTurn, lotKey, leaderIsMe, lotName, turnTitle };
     const kinds = detectAlerts(prev.current, next);
     prev.current = next;
     const f = flash.current;
@@ -174,8 +174,8 @@ export function useAuctionAlerts(signal: AlertSignal, opts: { enabled?: boolean 
       playChime(kind);
       if (kind === "turn") navigator.vibrate?.([120, 60, 120]);
     }
-    startFlash(f, kind, lotKey, alertTitle(kind, lotName));
-  }, [enabled, myTurn, lotKey, leaderIsMe, lotName, muted]);
+    startFlash(f, kind, lotKey, alertTitle(kind, lotName, turnTitle));
+  }, [enabled, myTurn, lotKey, leaderIsMe, lotName, turnTitle, muted]);
 
   const toggleMuted = useCallback(() => {
     const next = !muted;

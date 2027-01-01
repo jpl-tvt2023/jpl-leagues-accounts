@@ -12,6 +12,9 @@ import {
   nextBonusSlotCost,
 } from "@/lib/sports/fpl/formats/auction/squad-rules";
 import { getPlTeamFullName } from "@/lib/sports/fpl/data/pl-team-full-names";
+import { confirmDueReleases } from "@/lib/sports/fpl/formats/auction/process-gameweek";
+import { loadReleaseCountdown } from "@/lib/sports/fpl/formats/auction/live-session";
+import { isCountdownClosed } from "@/lib/sports/fpl/formats/auction/release-deadline";
 
 // Mirrors the constants in redeem-slot/route.ts. Surfaces the cheapest redeem cost so the slot-
 // status UI can render the inline Redeem button without a second API call.
@@ -46,6 +49,12 @@ export async function GET(request: NextRequest) {
   if (leagueRow.length === 0 || leagueRow[0].format !== "auction") {
     return NextResponse.json({ error: "Not an auction league" }, { status: 400 });
   }
+
+  // Past the release deadline this may be the first request to notice — confirm before reading, so
+  // the squad and purse below already reflect it.
+  await confirmDueReleases(leagueRow[0].id).catch((err) =>
+    console.error("[auction/squad] confirmDueReleases failed:", err)
+  );
 
   // Get all owned players (active + deadwood)
   const ownedPlayers = await db
@@ -100,8 +109,10 @@ export async function GET(request: NextRequest) {
     // ignore — leave plTeamByElement empty
   }
 
+  // Live rows only. Released players and the seller's closed copy of a traded-away player
+  // ("transferred") are history — kept for scoring windows and the ledger, not part of the squad.
   const squad = ownedPlayers
-    .filter((p) => p.status !== "released")
+    .filter((p) => p.status !== "released" && p.status !== "transferred")
     .map((p) => {
       const totalPoints = elementTotalPoints.get(p.fplElementId) ?? 0;
       const fmv = calculateFMV(p.purchasePrice, totalPoints);
@@ -116,8 +127,10 @@ export async function GET(request: NextRequest) {
         status: p.status,
         totalPoints,
         fmv,
-        // Snapshotted FMV-based refund (set when marked for release); null for active players.
+        // Release pricing snapshotted when marked for release; null for active players.
         releaseRefund: p.releaseRefund ?? null,
+        releaseFmv: p.releaseFmv ?? null,
+        deadwoodReason: p.deadwoodReason ?? null,
         plTeamId: plTeam?.id ?? null,
         plTeamShort: plTeam?.short ?? null,
       };
@@ -214,10 +227,16 @@ export async function GET(request: NextRequest) {
     canRedeem = redeemableCost != null && availablePurse >= redeemableCost;
   }
 
+  // When pending releases are confirmed — league-wide, so the marketplace and admin pages read it
+  // from any team's squad. DB only (sessions + gameweeks), no FPL or Redis.
+  const releaseCountdown = await loadReleaseCountdown(leagueRow[0].id);
+
   return NextResponse.json({
     teamId,
     teamName: displayName,
     leagueId: leagueRow[0].id,
+    releaseCountdown,
+    releasesClosed: isCountdownClosed(releaseCountdown, Date.now()),
     squad,
     activeCount,
     deadwoodCount: squad.filter((p) => p.status === "deadwood").length,

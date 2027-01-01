@@ -1,8 +1,9 @@
 /**
- * Classic Cricket Auction engine, through the real API: a live franchise auction (rising floor,
- * auto-nomination on timeout), a live player auction (base-price opening, bid ladder, reserve rule,
- * wishlist auto-nomination, penalty and redemption, corrections), and a simulated auction whose
- * standings must match a hand calculation including the franchise boost.
+ * Classic Cricket Auction engine, through the real API: the nomination order the admin sets before
+ * the start, a live franchise auction (rising floor, auto-nomination on timeout), a live player
+ * auction (base-price opening, bid ladder, reserve rule, wishlist auto-nomination, penalty and
+ * redemption, corrections), and a simulated auction whose standings must match a hand calculation
+ * including the franchise boost.
  *
  * Run with: npm run test:e2e -- tests/league-types/cricket-auction.spec.ts
  */
@@ -12,6 +13,8 @@ import { and, eq } from "drizzle-orm";
 import {
   apiSignInSuperadmin,
   apiSignInTeam,
+  cricketAuctionAdmin as admin,
+  cricketAuctionState as state,
   createCricketAuctionLeague,
   ensureTeamPerson,
   miniPoints,
@@ -22,70 +25,19 @@ import {
   uiSignInTeam,
   uniqueSlug,
   uploadCricketSheet,
+  waitForCricketAuction as waitFor,
   type CricketLeagueRef,
 } from "../harness";
 import { cricketFranchiseOwnership, cricketSquadPlayers, cricketTeamState, cricketPlayers, cricketPlayerPoints } from "../../src/lib/db/schema-cricket";
 import { formatLakhs } from "../../src/lib/format/currency";
-
-type Snapshot = {
-  myTeamId: string | null;
-  current: null | {
-    sessionId: string;
-    type: "franchise" | "player";
-    status: string;
-    nominatorTeamId: string | null;
-    nominationDeadline: string | null;
-    intermissionUntil: string | null;
-    ring: string[];
-    makeupQueue: string[];
-    lastOutcome: null | { type: "sold" | "penalised" | "skipped"; teamId: string | null; price?: number; kind?: string; name?: string };
-    lot: null | {
-      id: string;
-      kind: string;
-      name: string;
-      currentHighBid: number;
-      currentHighBidderId: string;
-      nextMinBid: number;
-      expiresAt: string;
-      playerId: number | null;
-      cricketTeamId: number | null;
-      history: Array<{ teamId: string; amount: number; type: string }>;
-    };
-  };
-  teams: Array<{ id: string; purse: number; maxBid: number; penaltySlots: number; squadSize: number; franchiseId: number | null }>;
-  franchises: Array<{ id: number; code: string; openingPrice: number; ownerTeamId: string | null }>;
-};
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function state(request: APIRequestContext, slug: string): Promise<Snapshot> {
-  const res = await request.get(`/api/cricket/auction/state?league=${slug}`);
-  expect(res.status()).toBe(200);
-  return res.json();
-}
-
-/** Poll the state (each read also advances the clock) until `pred` holds. */
-async function waitFor(request: APIRequestContext, slug: string, pred: (s: Snapshot) => boolean, timeoutMs = 40_000): Promise<Snapshot> {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const s = await state(request, slug);
-    if (pred(s)) return s;
-    if (Date.now() > end) throw new Error(`timed out waiting; last state: ${JSON.stringify(s.current)}`);
-    await sleep(1000);
-  }
-}
-
-async function admin(request: APIRequestContext, slug: string, body: Record<string, unknown>) {
-  await apiSignInSuperadmin(request);
-  const res = await request.post(`/api/admin/${slug}/cricket/auction`, { data: body });
-  return { status: res.status(), body: await res.json() };
-}
 
 test.describe.serial("cricket: auction engine", () => {
   test.setTimeout(240_000);
   let league: CricketLeagueRef;
   let tournamentId = "";
   const teamIndex = new Map<string, number>();
+  /** The player auction's order, set by the admin before it starts. */
+  let plannedOrder: string[] = [];
 
   async function signInAs(request: APIRequestContext, teamId: string) {
     await apiSignInTeam(request, league.slug, teamIndex.get(teamId)!);
@@ -107,6 +59,39 @@ test.describe.serial("cricket: auction engine", () => {
     const start = await admin(request, league.slug, { action: "start", sessionId: p.body.sessionId });
     expect(start.status).toBe(409);
     expect(start.body.error).toMatch(/franchise auction/);
+  });
+
+  test("admin: the nomination order — set before the start with every team once; anything else is refused", async ({ request }) => {
+    const pending = (await state(request, league.slug)).current!;
+    expect(pending).toMatchObject({ type: "player", status: "pending", ring: [], orderPlanned: false });
+    const ids = [...teamIndex.keys()];
+    const setOrder = (teamIds: unknown) => admin(request, league.slug, { action: "set-order", sessionId: pending.sessionId, teamIds });
+
+    // A team missing, one too many, a team twice, a team from elsewhere.
+    for (const bad of [ids.slice(1), [...ids, ids[0]], [ids[0], ids[0], ids[1], ids[2]], [...ids.slice(1), "not-a-team"]]) {
+      const res = await setOrder(bad);
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+      expect(res.body.error).toMatch(/every team in the league exactly once/);
+    }
+    expect((await setOrder("not a list")).status).toBe(400);
+    expect((await setOrder([1, 2, 3, 4])).status).toBe(400);
+
+    // Saved: the room lists the teams in that order, and it is nobody's turn yet.
+    plannedOrder = [...ids].reverse();
+    expect((await setOrder(plannedOrder)).status).toBe(200);
+    let s = await state(request, league.slug);
+    expect(s.current).toMatchObject({ ring: plannedOrder, orderPlanned: true, nominatorTeamId: null });
+    expect(s.sessions.find((x) => x.id === pending.sessionId)).toMatchObject({ ring: plannedOrder, orderPlanned: true });
+    expect(s.teams.map((t) => t.id)).toEqual(plannedOrder);
+
+    // Cleared (drawn at the start again), then set again for the player auction below.
+    expect((await setOrder(null)).status).toBe(200);
+    s = await state(request, league.slug);
+    expect(s.current).toMatchObject({ ring: [], orderPlanned: false });
+    expect((await setOrder(plannedOrder)).status).toBe(200);
+
+    // A pending session's ring is only a plan: no make-up turns before the start.
+    expect((await admin(request, league.slug, { action: "grant-turn", sessionId: pending.sessionId, teamId: ids[0] })).status).toBe(400);
   });
 
   test("user: franchise auction — nominate, outbid, sell; the rising floor moves", async ({ request }) => {
@@ -175,6 +160,11 @@ test.describe.serial("cricket: auction engine", () => {
 
     // First nominator nominates a WK at base price.
     s = await waitFor(request, league.slug, (x) => !!x.current?.nominationDeadline);
+    // It started in the admin's order, which is now fixed.
+    expect(s.current!.ring).toEqual(plannedOrder);
+    const reorder = await admin(request, league.slug, { action: "set-order", sessionId: playerSession.sessionId, teamIds: [...plannedOrder].reverse() });
+    expect(reorder.status).toBe(400);
+    expect(reorder.body.error).toMatch(/before the session starts/);
     const first = s.current!.nominatorTeamId!;
     const db = testDb();
     const [wk] = await db.select().from(cricketPlayers).where(and(eq(cricketPlayers.tournamentId, tournamentId), eq(cricketPlayers.code, "MI1")));

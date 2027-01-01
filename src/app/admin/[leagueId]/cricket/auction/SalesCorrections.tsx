@@ -7,9 +7,10 @@ import type { FeedLot } from "@/lib/sports/cricket/auction/feed";
 type Act = (body: Record<string, unknown>, confirmText?: string) => Promise<boolean>;
 
 /**
- * Every sale of the auction, newest first, with Undo (it's unsold again, the money goes back) and
- * Move (to another team, at the same or a new price, checked like a purchase). Both stop once the
- * player auction is complete.
+ * Every sale, newest first, in groups by session, with Undo (it's unsold again, the money goes
+ * back) and Move (to another team, at the same or a new price, checked like a purchase). A group's
+ * sales are `final` once corrections stop for it: the main auction's when its player auction
+ * completes, Auction 2's when Auction 2 does.
  */
 export function SalesCorrections({
   groups,
@@ -17,18 +18,17 @@ export function SalesCorrections({
   nameOf,
   busy,
   act,
-  final,
 }: {
-  groups: Array<{ title: string; lots: FeedLot[] }>;
+  /** `final`: that session's sales can't be undone or moved any more. */
+  groups: Array<{ title: string; lots: FeedLot[]; final: boolean }>;
   teams: Array<{ id: string; name: string }>;
   nameOf: (teamId: string | null | undefined) => string;
   busy: boolean;
   act: Act;
-  /** Squads are final: no more corrections. */
-  final: boolean;
 }) {
   const [moving, setMoving] = useState<{ lotId: string; toTeamId: string; price: string } | null>(null);
   const total = groups.reduce((n, g) => n + g.lots.length, 0);
+  const anyOpen = groups.some((g) => !g.final && g.lots.length > 0);
   return (
     <section className="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">
       <h3 className="mb-1 text-xs font-bold uppercase tracking-wider text-white">Sales</h3>
@@ -36,12 +36,15 @@ export function SalesCorrections({
         <p className="text-sm text-gray-400">Nothing sold yet.</p>
       ) : (
         <>
-          <p className="text-xs text-gray-400">{final ? "The player auction is complete — squads are final." : "Undo makes a lot unsold again. Move gives it to another team, refunding the first."}</p>
+          {anyOpen && <p className="text-xs text-gray-400">Undo makes a lot unsold again. Move gives it to another team, refunding the first.</p>}
           {groups
             .filter((g) => g.lots.length > 0)
             .map((g) => (
               <div key={g.title} className="mt-3">
-                <div className="mb-1 text-[11px] uppercase tracking-wider text-gray-500">{g.title}</div>
+                <div className="mb-1 text-[11px] uppercase tracking-wider text-gray-500">
+                  {g.title}
+                  {g.final && <span className="ml-2 normal-case tracking-normal text-gray-400">— complete: these sales are final</span>}
+                </div>
                 <ul className="max-h-80 divide-y divide-white/5 overflow-y-auto text-sm">
                   {g.lots.map((s) => (
                     <li key={s.id} className="py-1.5">
@@ -50,7 +53,7 @@ export function SalesCorrections({
                           {s.lotNumber != null && <span className="mr-1 text-xs text-gray-500">#{s.lotNumber}</span>}
                           {s.name} → {nameOf(s.teamId)} · <span className="font-mono">{formatLakhs(s.price)}</span>
                         </span>
-                        {!final && (
+                        {!g.final && (
                           <span className="flex gap-3">
                             <button
                               type="button"

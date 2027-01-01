@@ -4,6 +4,7 @@ import { eq, and, desc, inArray } from "drizzle-orm";
 import { verifySession, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { isSuperAdmin } from "@/lib/privilege";
 import { refuseUnlessFplAuction } from "@/lib/sports/route-guards";
+import { confirmDueReleases } from "@/lib/sports/fpl/formats/auction/process-gameweek";
 
 /**
  * GET /api/auction/unsold?leagueId=xxx
@@ -29,6 +30,9 @@ export async function GET(request: NextRequest) {
   }
   const notAuction = await refuseUnlessFplAuction(leagueId);
   if (notAuction) return notAuction;
+
+  // Released players join this list at the release deadline; this may be the first request after it.
+  await confirmDueReleases(leagueId).catch((err) => console.error("[auction/unsold] confirmDueReleases failed:", err));
 
   // Find the most-recent session (active, paused, or recently completed) so the Unsold tab is
   // meaningful even when the auction has paused or just wrapped. Ordered by createdAt desc.

@@ -62,9 +62,10 @@ test.describe.serial("superadmin: three dashboards", () => {
     await expect(page.getByRole("heading", { name: "Select Format" })).toBeVisible();
     await expect(page.getByRole("button", { name: /FPL Classic/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /Classic Cricket Auction/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Simple Cricket Auction/ })).toHaveCount(0);
   });
 
-  test("Cricket: cricket leagues and tournaments; the wizard offers the cricket format", async ({ page }) => {
+  test("Cricket: cricket leagues and tournaments; the wizard offers both cricket formats", async ({ page }) => {
     await uiSignInSuperadmin(page);
     await page.goto("/superadmin/cricket");
     await expect(page.getByRole("heading", { level: 1, name: "Cricket" })).toBeVisible();
@@ -74,6 +75,7 @@ test.describe.serial("superadmin: three dashboards", () => {
 
     await page.getByRole("button", { name: "+ Create League" }).click();
     await expect(page.getByRole("button", { name: /Classic Cricket Auction/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Simple Cricket Auction/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /FPL Classic/ })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Tournaments", exact: true }).click();

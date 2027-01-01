@@ -1,13 +1,13 @@
 /**
- * Cricket auction room helpers: the admin's "set who nominates next" plan, what a post-turn pause
- * shows (a sale or a missed turn), and the quick-bid amounts.
+ * Cricket auction room helpers: the admin's "set who nominates next" plan, the order a session
+ * starts with, what a post-turn pause shows (a sale or a missed turn), and the quick-bid amounts.
  *
  * Run with: npm run test:unit
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { planSetNominator } from "../../src/lib/sports/cricket/auction/turns";
+import { orderForStart, planSetNominator } from "../../src/lib/sports/cricket/auction/turns";
 import { pickPauseOutcome, type OutcomeSale } from "../../src/lib/sports/cricket/auction/outcome";
 import { jumpBids } from "../../src/lib/sports/cricket/auction/rules";
 
@@ -32,8 +32,25 @@ test("set nominator: unknown team, no direction and an empty ring are refused", 
   assert.equal(planSetNominator({ ring: [], cursor: 0, queueLength: 0, direction: "forward" }).ok, false);
 });
 
+test("order for start: the admin's order when it names every team exactly once", () => {
+  assert.deepEqual(orderForStart(["c", "a", "d", "b"], ring), ["c", "a", "d", "b"]);
+  assert.deepEqual(orderForStart(ring, ["d", "c", "b", "a"]), ring);
+  // A copy: the caller may keep the input.
+  const planned = ["b", "a", "c", "d"];
+  assert.notEqual(orderForStart(planned, ring), planned);
+});
+
+test("order for start: no plan, or a plan that no longer matches the teams, is drawn at random (null)", () => {
+  assert.equal(orderForStart([], ring), null);
+  assert.equal(orderForStart(["a", "b", "c"], ring), null); // a team was added since
+  assert.equal(orderForStart(["a", "b", "c", "d", "e"], ring), null); // a team was removed since
+  assert.equal(orderForStart(["a", "b", "c", "z"], ring), null); // not in the league
+  assert.equal(orderForStart(["a", "b", "b", "c"], ring), null); // a team twice
+  assert.equal(orderForStart([], []), null);
+});
+
 const at = (s: number) => new Date(Date.UTC(2026, 9, 17, 12, 0, s));
-const sale = (s: number): OutcomeSale => ({ lotId: "L1", kind: "player", name: "Virat Kohli", playerId: 7, cricketTeamId: null, teamId: "b", price: 1950, at: at(s), lotNumber: 4 });
+const sale = (s: number, viaRtm = false): OutcomeSale => ({ lotId: "L1", kind: "player", name: "Virat Kohli", playerId: 7, cricketTeamId: null, teamId: "b", price: 1950, at: at(s), lotNumber: 4, viaRtm });
 
 test("pause outcome: a nomination followed by its sale is SOLD", () => {
   assert.deepEqual(pickPauseOutcome({ lastEvent: { event: "nominated", teamId: "a", at: at(0) }, lastSale: sale(25) }), {
@@ -46,8 +63,12 @@ test("pause outcome: a nomination followed by its sale is SOLD", () => {
     teamId: "b",
     price: 1950,
     lotNumber: 4,
+    viaRtm: false,
   });
   assert.equal(pickPauseOutcome({ lastEvent: { event: "auto-nominated", teamId: "a", at: at(0) }, lastSale: sale(0) })?.type, "sold");
+  // Bought with the Right to Match: the SOLD moment says so.
+  const rtm = pickPauseOutcome({ lastEvent: { event: "nominated", teamId: "a", at: at(0) }, lastSale: sale(25, true) });
+  assert.equal(rtm?.type === "sold" && rtm.viaRtm, true);
 });
 
 test("pause outcome: a missed turn is itself the outcome; a sale from before the nomination is not", () => {

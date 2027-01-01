@@ -1,7 +1,23 @@
 /**
- * Admin turn corrections, as pure decisions (the engine's turn order is in engine.ts's
- * advanceNominator: owed make-up turns first, then the ring resumes after `ringReturnIndex`).
+ * Admin turn decisions, as pure functions: the order a session starts with, and turn corrections
+ * (the engine's turn order is in engine.ts's advanceNominator: owed make-up turns first, then the
+ * ring resumes after `ringReturnIndex`).
  */
+
+/**
+ * The nomination order a session starts with: the admin's planned order when it names every team
+ * exactly once, else null (the start draws one at random). A copy, so the caller may keep the input.
+ */
+export function orderForStart(planned: readonly string[], teamIds: readonly string[]): string[] | null {
+  if (planned.length === 0 || planned.length !== teamIds.length) return null;
+  const teams = new Set(teamIds);
+  const seen = new Set<string>();
+  for (const id of planned) {
+    if (!teams.has(id) || seen.has(id)) return null;
+    seen.add(id);
+  }
+  return [...planned];
+}
 
 export type SetNominatorPlan = { ok: true; index: number; ringReturnIndex: number | null } | { ok: false; error: string };
 

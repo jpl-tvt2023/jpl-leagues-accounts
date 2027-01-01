@@ -487,14 +487,22 @@ export const auctionOwnership = sqliteTable("auction_ownership", {
   playerName: text("player_name").notNull(), // Cached web_name from bootstrap
   elementType: integer("element_type"), // 1=GK, 2=DEF, 3=MID, 4=FWD — nullable for legacy records
   purchasePrice: integer("purchase_price").notNull(),
-  acquiredGw: integer("acquired_gw").notNull(), // GW in which player was acquired (0 = pre-season)
-  releasedGw: integer("released_gw"), // GW in which player was released (null if active)
-  releaseRefund: integer("release_refund"), // 50% of the player's FMV snapshotted at mark-for-release time (null = legacy/pre-migration → falls back to 50% of purchase price)
-  status: text("status").notNull().default("active"), // "active" | "deadwood" | "pending_release" | "released"
+  acquiredGw: integer("acquired_gw").notNull(), // Last GW before he joined: scores from acquiredGw + 1 (0 = pre-season; a mini-auction buy or trade gets the GW it happened in)
+  releasedGw: integer("released_gw"), // Last GW this row's team scores him — set when released or transferred (null while still owned)
+  acquiredVia: text("acquired_via").notNull().default("auction"), // "auction" (bought — a purchase on the ledger) | "trade" (received in a trade — not a purchase)
+  releaseRefund: integer("release_refund"), // Refund snapshotted at mark-for-release time (null = legacy/pre-migration → falls back to 50% of purchase price). See formats/auction/release-refund.ts
+  releaseFmv: integer("release_fmv"), // FMV used to price the release, so its breakdown can be re-shown (null = priced before the snapshot existed)
+  deadwoodReason: text("deadwood_reason"), // "no_minutes" | "unavailable" when priced as deadwood; null = standard release
+  status: text("status").notNull().default("active"), // "active" | "deadwood" | "pending_release" | "released" | "transferred" (the seller's closed window after a trade)
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 }, (table) => ({
-  activeOwnerUnique: uniqueIndex("auction_ownership_active_unique").on(table.leagueId, table.fplElementId),
+  // One live owner per player. Released and transferred rows are history (scoring still reads their
+  // windows), so they're excluded — otherwise a released player could never be bought again, and a
+  // trade could never leave the seller his window (migration 0030).
+  activeOwnerUnique: uniqueIndex("auction_ownership_active_unique")
+    .on(table.leagueId, table.fplElementId)
+    .where(sql`status NOT IN ('released', 'transferred')`),
 }));
 
 // Auction scores — per-GW team totals (replaces results for auction format)
@@ -835,6 +843,21 @@ export const joinRequests = sqliteTable("join_requests", {
   // One open request per person per league.
   pendingUnique: uniqueIndex("join_requests_pending_unique").on(table.leagueId, table.userId).where(sql`status = 'pending'`),
   leagueStatusIdx: index("join_requests_league_status").on(table.leagueId, table.status),
+}));
+
+/**
+ * A team kept for one person: whoever signs in with this email gets this team when they join through
+ * the league's invite (or have a join request approved); nobody else is given it. Used when a league
+ * moves in with its teams already formed (the cricket carry-over import writes these). Deleted once
+ * the team is claimed; an admin assigning someone to the team directly clears it.
+ */
+export const teamReservations = sqliteTable("team_reservations", {
+  teamId: text("team_id").primaryKey().references(() => teams.id, { onDelete: "cascade" }),
+  leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
+  email: text("email").notNull(), // lower-cased
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+}, (table) => ({
+  leagueEmailUnique: uniqueIndex("team_reservations_league_email").on(table.leagueId, table.email),
 }));
 
 /**

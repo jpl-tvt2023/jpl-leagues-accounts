@@ -2,20 +2,36 @@
 
 import { GW_PAYOUTS, MINIMUM_FLOOR_PAYOUT } from "@/lib/sports/fpl/formats/auction/economy";
 import { DEFAULT_RELEASE_CYCLE_GWS, formatReleaseCycleGws } from "@/lib/sports/fpl/formats/auction/cycle";
+import { RELEASE_DEADLINE_HOURS } from "@/lib/sports/fpl/formats/auction/release-deadline";
+import {
+  DEADWOOD_GAMES_WINDOW,
+  DEADWOOD_RATE,
+  STANDARD_RATE,
+  formatMoney,
+  formatRefundBreakdown,
+  priceReleaseRefund,
+} from "@/lib/sports/fpl/formats/auction/release-refund";
 import { RuleItem, SectionHeader, formatPayout } from "./shared";
+
+/** Worked example for the release rules — computed, so it can't drift from the real formula. */
+const EXAMPLE = { purchasePrice: 10_000_000, fmv: 12_800_000 };
+
+function pct(rate: number): string {
+  return `${Math.round(rate * 100)}%`;
+}
 
 export function AuctionRules({
   tier = "complete",
   releaseCycleGws = DEFAULT_RELEASE_CYCLE_GWS,
 }: {
   tier?: "primary" | "complete";
-  /** The league's configured release-cycle gameweeks, so the rules name the real ones. */
+  /** The league's planned mini-auction gameweeks, so the rules name the real ones. */
   releaseCycleGws?: number[];
 }) {
   // Primary tier disables trades and slot 16/17/18 expansion — hide those rules so they aren't
   // shown for a feature the league can't use.
   const primary = tier === "primary";
-  const releaseCadence = formatReleaseCycleGws(releaseCycleGws);
+  const miniAuctionGws = formatReleaseCycleGws(releaseCycleGws);
   return (
     <div className="space-y-6">
       <section className="rounded-2xl border border-white/10 bg-white/5 p-6 sm:p-8 backdrop-blur">
@@ -32,7 +48,7 @@ export function AuctionRules({
         <SectionHeader letter="B" color="purple" title="Auction Sessions" />
         <ul className="space-y-3 text-gray-300 text-sm sm:text-base">
           <RuleItem>The <strong className="text-white">Initial Auction</strong> fills all squads before the season begins. Teams nominate players in snake-draft order.</RuleItem>
-          <RuleItem><strong className="text-white">Mini-Auctions</strong> occur at designated points during the season, around the release gameweeks (<strong className="text-white">{releaseCadence}</strong>). Any released players return to the pool.</RuleItem>
+          <RuleItem><strong className="text-white">Mini-Auctions</strong> occur at designated points during the season, around <strong className="text-white">{miniAuctionGws}</strong>. Pending releases are confirmed {RELEASE_DEADLINE_HOURS} hours before each one starts, so every released player is back in the pool a day before bidding opens.</RuleItem>
           <RuleItem>Each nominated player goes to the highest bidder. If only one bid is placed, it wins at the minimum bid price.</RuleItem>
           <RuleItem>You cannot bid more than your remaining purse allows.</RuleItem>
           <RuleItem>The snake order for nominations reverses each round: bottom-ranked teams nominate first in mini-auctions.</RuleItem>
@@ -53,14 +69,13 @@ export function AuctionRules({
           </RuleItem>
           <RuleItem>Effective max squad size = 15 (base) + unlocked bonus slots − penalty slots. Absolute ceiling is 18.</RuleItem>
           <RuleItem>No FPL player can be owned by more than one team in the same league simultaneously.</RuleItem>
-          <RuleItem>Players marked as <strong className="text-yellow-400">deadwood</strong> remain in your squad but do not score. They still count toward your squad size.</RuleItem>
         </ul>
       </section>
 
       <section className="rounded-2xl border border-white/10 bg-white/5 p-6 sm:p-8 backdrop-blur">
         <SectionHeader letter="D" color="blue" title="Scoring & Payouts" />
         <ul className="space-y-3 text-gray-300 text-sm sm:text-base">
-          <RuleItem>Each gameweek, your squad score is the <strong className="text-white">sum of all active FPL points</strong> earned by your owned players (deadwood excluded).</RuleItem>
+          <RuleItem>Each gameweek, your squad score is the <strong className="text-white">sum of all active FPL points</strong> earned by your owned players.</RuleItem>
           <RuleItem>Teams are <strong className="text-white">ranked each GW</strong> by their squad score. Top-ranked teams earn the highest payouts.</RuleItem>
           <RuleItem>Payout amounts are credited to your purse at the end of each gameweek.</RuleItem>
           <RuleItem><strong className="text-white">Ties split the pot.</strong> Teams level on GW points <strong className="text-white">share the same rank</strong> and each receive the <strong className="text-white">average</strong> of the payouts for the places they occupy — e.g. two teams tied at the top take {formatPayout(Math.floor((GW_PAYOUTS[1] + GW_PAYOUTS[2]) / 2))} each, and the next team is ranked #3.</RuleItem>
@@ -114,12 +129,31 @@ export function AuctionRules({
 
       <section className="rounded-2xl border border-white/10 bg-white/5 p-6 sm:p-8 backdrop-blur">
         <SectionHeader letter="F" color="red" title="Player Releases" />
+        <div className="mb-5 rounded-xl border border-orange-500/40 bg-orange-500/10 p-4 text-sm sm:text-base text-gray-200">
+          <p className="font-bold text-white mb-2">When is my release confirmed?</p>
+          <p className="mb-2">
+            At the <strong className="text-white">release deadline: {RELEASE_DEADLINE_HOURS} hours before the next mini-auction is scheduled to start</strong>.
+            The refund is credited to your purse and the player leaves your squad, so everyone can see the final list of available players a day before bidding opens.
+            The squad page, Marketplace, dashboard and home page count down to it. While no mini-auction is scheduled, they show the next gameweek deadline as a <strong className="text-white">tentative</strong> date — nothing is confirmed then.
+          </p>
+          <p>
+            You can mark releases and <strong className="text-white">cancel them any time until the deadline</strong>. From the deadline until the mini-auction is over, releases are closed.
+            If a mini-auction starts before its deadline, or without a scheduled time, pending releases are confirmed as it starts.
+          </p>
+        </div>
         <ul className="space-y-3 text-gray-300 text-sm sm:text-base">
-          <RuleItem>You can <strong className="text-white">request a release</strong> for any active player at any time from your squad page.</RuleItem>
-          <RuleItem>The released player continues scoring for your team until the release is finalized.</RuleItem>
-          <RuleItem>Releases are finalized at the <strong className="text-white">start of the next mini-auction</strong>, or at the next release gameweek (<strong className="text-white">{releaseCadence}</strong>) — whichever comes first. Upon finalization, you receive a <strong className="text-white">50% refund</strong> of the player&apos;s purchase price.</RuleItem>
-          <RuleItem>The other 50% is forfeited — releasing is a cost, not a full recovery.</RuleItem>
-          <RuleItem>You can <strong className="text-white">cancel a pending release</strong> any time before the mini-auction begins.</RuleItem>
+          <RuleItem>You can <strong className="text-white">request a release</strong> for any active player from your squad page.</RuleItem>
+          <RuleItem>The player keeps scoring for your team up to and including the gameweek his release is confirmed in.</RuleItem>
+          <RuleItem>
+            <strong className="text-white">Refund = {pct(STANDARD_RATE)} of the purchase price + 100% of the FMV gain</strong> (FMV − purchase price). You always keep everything the player appreciated while you owned him; the other half of what you paid is forfeited.
+          </RuleItem>
+          <RuleItem>
+            <strong className="text-yellow-400">Deadwood players get {pct(DEADWOOD_RATE)} instead of {pct(STANDARD_RATE)}.</strong> A player is deadwood if, when you mark him for release, he has played <strong className="text-white">no minutes in his last {DEADWOOD_GAMES_WINDOW} games</strong>, or FPL lists him as <strong className="text-white">unavailable</strong> (transferred out, loaned out or otherwise left).
+          </RuleItem>
+          <RuleItem>
+            Example — bought for {formatMoney(EXAMPLE.purchasePrice)}, FMV now {formatMoney(EXAMPLE.fmv)}: a standard release refunds {formatRefundBreakdown(priceReleaseRefund(EXAMPLE.purchasePrice, EXAMPLE.fmv, null))}; as deadwood, {formatRefundBreakdown(priceReleaseRefund(EXAMPLE.purchasePrice, EXAMPLE.fmv, "no_minutes"))}.
+          </RuleItem>
+          <RuleItem>On the squad page, <strong className="text-white">Check release amount</strong> shows the exact refund and how it&apos;s worked out without releasing anyone. <strong className="text-white">Release player</strong> shows the same breakdown and asks you to confirm. The amount — and whether the player counts as deadwood — is <strong className="text-white">locked in when you mark the release</strong>.</RuleItem>
           <RuleItem>Released players re-enter the player pool and are available in the next mini-auction.</RuleItem>
         </ul>
       </section>

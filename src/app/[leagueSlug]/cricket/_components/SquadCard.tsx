@@ -6,37 +6,45 @@ import type { ViewTeam } from "@/lib/sports/cricket/league";
 import type { StandingRow } from "@/lib/sports/cricket/scoring";
 import type { CricketLeaguePayload } from "./useCricketLeague";
 import { Card } from "./CricketShell";
-import { indexView, pts, ROLE_STYLE } from "./view-helpers";
+import { indexView, pts, ROLE_STYLE, squadPriceText, squadSizeText } from "./view-helpers";
 
-/** One team's squad: franchise, money, role counts against the rules, and every player's points. */
+/**
+ * One team's squad: franchise, money, role counts against the rules, every player's points, and
+ * the players it released for Auction 2 (with what came back).
+ */
 export function SquadCard({ data, team, row, highlight }: { data: CricketLeaguePayload; team: ViewTeam; row?: StandingRow; highlight?: boolean }) {
   const idx = indexView(data);
+  const released = (data.releases ?? []).filter((r) => r.teamId === team.id);
   const rules = data.config.squadRules;
   const scoreById = new Map((row?.players ?? []).map((p) => [p.playerId, p]));
   const squad = data.players
     .filter((p) => p.ownerTeamId === team.id)
     .sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || (scoreById.get(b.id)?.total ?? 0) - (scoreById.get(a.id)?.total ?? 0));
-  const cap = rules.maxSize - team.penaltySlots;
+  const size = squadSizeText(team.squadSize, rules, team.penaltySlots);
+  const franchises = data.config.franchiseAuctionEnabled;
 
   return (
     <Card className={highlight ? "border-green-400/40" : ""}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold text-white">{team.name}</h2>
-          <p className="text-xs text-gray-400">
-            {team.franchise ? <>Franchise: {team.franchise.code} ({formatLakhs(team.franchise.price)}) · {team.ownName}</> : "No franchise"}
-          </p>
+          {franchises && (
+            <p className="text-xs text-gray-400">
+              {team.franchise ? <>Franchise: {team.franchise.code} ({formatLakhs(team.franchise.price)}) · {team.ownName}</> : "No franchise"}
+            </p>
+          )}
         </div>
         <div className="text-right text-sm">
           {row && <div className="font-bold text-white">{pts(row.total)} pts</div>}
           <div className="text-xs text-gray-400">
             {formatLakhs(team.purse)} left · spent {formatLakhs(team.spent)}
+            {team.retained > 0 && <> · {team.retained} retained</>}
           </div>
         </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2 text-xs">
-        <span className={`rounded-full px-2 py-0.5 ${team.squadSize >= rules.minSize ? "bg-green-500/20 text-green-200" : "bg-white/10 text-gray-300"}`}>
-          {team.squadSize} / {rules.minSize}–{cap} players
+        <span className={`rounded-full px-2 py-0.5 ${size.complete ? "bg-green-500/20 text-green-200" : "bg-white/10 text-gray-300"}`}>
+          {size.text} players
         </span>
         {ROLES.map((r) => {
           const n = team.roleCounts[r];
@@ -69,14 +77,32 @@ export function SquadCard({ data, team, row, highlight }: { data: CricketLeagueP
                   <span className="text-xs text-gray-500">{idx.realTeam.get(p.teamId)?.code}</span>
                   {p.overseas && <span className="text-xs text-sky-300">✈</span>}
                   {s?.boosted && <span className="text-xs text-green-300">★</span>}
+                  {p.retained && (
+                    <span className="rounded border border-white/15 px-1 text-[10px] text-gray-300" title="Retained from last season">
+                      Retained
+                    </span>
+                  )}
                 </span>
                 <span className="text-right text-gray-300">
-                  {pts(s?.total ?? 0)} <span className="text-xs text-gray-500">· {formatLakhs(p.price ?? 0)}</span>
+                  {pts(s?.total ?? 0)} <span className="text-xs text-gray-500">· {squadPriceText(p, formatLakhs)}</span>
                 </span>
               </li>
             );
           })}
         </ul>
+      )}
+      {released.length > 0 && (
+        <div className="mt-3 border-t border-white/5 pt-2 text-xs">
+          <div className="mb-1 font-semibold uppercase tracking-wider text-gray-400">Released for Auction 2</div>
+          <ul className="space-y-0.5">
+            {released.map((r) => (
+              <li key={r.playerId} className="flex justify-between gap-2 text-gray-300">
+                <span>{idx.player.get(r.playerId)?.name ?? "—"}</span>
+                <span className="text-gray-400">{formatLakhs(r.refund)} back</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </Card>
   );

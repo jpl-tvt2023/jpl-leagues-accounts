@@ -25,26 +25,34 @@ import { formatLakhs } from "@/lib/format/currency";
 import { buildCricketFeed } from "@/lib/sports/cricket/auction/feed-view";
 import { cricketFinalResults } from "@/lib/sports/cricket/auction/results-view";
 import { CRICKET_AUCTION_FORMAT } from "@/lib/sports/registry";
+import { sessionLabel } from "@/components/cricket/view-helpers";
+import { istWhen } from "@/components/cricket/auction/ReleasePanel";
+import { releaseSettingsLine } from "@/components/cricket/auction/release-view";
+import type { Auction2Info, ReleaseRow } from "@/lib/sports/cricket/auction/releases";
+import { ReleaseOverview } from "./ReleaseOverview";
 import { SalesCorrections } from "./SalesCorrections";
 import { TurnCorrections, type TurnEvent } from "./TurnCorrections";
 
 const CRICKET_BG = getFormatPalette(CRICKET_AUCTION_FORMAT, null).pageBg;
-const TYPE_LABEL = { franchise: "Franchise auction", player: "Player auction" } as const;
 const secondsUntil = (iso: string | null, at: number) => (iso ? Math.max(0, Math.ceil((new Date(iso).getTime() - at) / 1000)) : 0);
 const ctl = "rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-gray-200 hover:bg-white/10 disabled:opacity-40";
 const ctlPrimary = "rounded-lg bg-green-500 px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-green-400 disabled:opacity-40";
 
 interface Extras {
-  league: { slug: string; name: string };
+  league: { slug: string; name: string; format: string };
   sessionId: string | null;
   events: TurnEvent[];
   short: Array<{ teamId: string; name: string; needed: number }>;
+  /** While Auction 2 is the room's session: every team's releases (the room's snapshot never has the marks). */
+  auction2: { auction2: Auction2Info | null; releases: ReleaseRow[] } | null;
 }
 
 /**
  * The cricket auction's host room (league admins and the superadmin), like the FPL admin room: run
- * the session, watch the lot and every squad live, correct turns, nominate for a team, undo or move
- * sales. The live state comes from the room's own stream; turn events from a light admin poll.
+ * the session, watch the lot and every squad live, correct turns, nominate for a team, make a Right
+ * to Match decision for the team a lot waits on, undo or move sales, and — before Auction 2 starts —
+ * mark or cancel releases for any team. The live state comes from the room's own stream; turn
+ * events and the releases from a light admin poll.
  */
 export default function CricketHostRoomPage() {
   const { leagueId } = useParams<{ leagueId: string }>();
@@ -83,15 +91,17 @@ export default function CricketHostRoomPage() {
     window.location.href = "/signin";
   };
 
+  // Both cricket formats share the green palette; only the badge says which one this is.
+  const palette = getFormatPalette(extras?.league.format ?? CRICKET_AUCTION_FORMAT, null);
   return (
     <div className={`min-h-screen ${CRICKET_BG}`} data-pull-refresh="off">
       <AppNav
         // The minimal nav only offers a way back out (to the console, by slug once it's known).
-        context={{ surface: "admin-league", leagueId: extras?.league.slug ?? leagueId, format: CRICKET_AUCTION_FORMAT, isSuperadminViewer: false, variant: "minimal" }}
+        context={{ surface: "admin-league", leagueId: extras?.league.slug ?? leagueId, format: extras?.league.format ?? CRICKET_AUCTION_FORMAT, isSuperadminViewer: false, variant: "minimal" }}
         activeKey=""
         brandHref="/admin"
         brandLabel="Host room"
-        brandBadge={{ label: "CCA", bgClass: "bg-green-500/20", textClass: "text-green-200" }}
+        brandBadge={{ label: palette.label, bgClass: palette.badgeBg, textClass: palette.badgeText }}
         onSignOut={handleSignOut}
       />
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
@@ -127,14 +137,18 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
   const [picked, setPicked] = useState<NomineePick>(null);
 
   const cur = state?.current ?? null;
-  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}` : null;
+  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}:${cur?.releases?.confirmedAt ?? ""}` : null;
   useEffect(() => {
     if (saleKey) reloadView();
   }, [saleKey, reloadView]);
   const penalties = state?.teams.reduce((s, t) => s + t.penaltySlots, 0) ?? 0;
   const feedPayload = useCricketFeed(slug, cur ? `${cur.sessionId}:${cur.soldCount}:${state?.sales[0]?.lotId ?? ""}:${penalties}:${cur.status}` : null);
-  // The franchise auction's sales stay correctable during the player auction.
-  const otherSession = state?.sessions.find((s) => s.type === "franchise" && s.id !== cur?.sessionId && s.status === "completed") ?? null;
+  // The other session whose sales are listed too: during the main player auction the franchise
+  // auction's (still correctable), during Auction 2 the main auction's (final).
+  const otherSession =
+    cur?.round === 2
+      ? (state?.sessions.find((s) => s.type === "player" && s.round === 1) ?? null)
+      : (state?.sessions.find((s) => s.type === "franchise" && s.id !== cur?.sessionId && s.status === "completed") ?? null);
   const otherFeed = useCricketFeed(slug, otherSession ? `${otherSession.id}:${state?.sales[0]?.lotId ?? ""}` : null, otherSession?.id);
 
   /** Run an admin action; true if it went through. Completing with short squads offers to force it. */
@@ -201,9 +215,10 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
     cur.status === "active" && !lot && !cur.intermissionUntil && !cur.nominationDeadline &&
     (cur.type === "franchise" ? state.teams.every((t) => t.franchiseId !== null) : state.teams.every((t) => t.squadSize >= t.cap));
   const feed = buildCricketFeed(feedPayload, lot, { nameOf, ownNameOf, money: formatLakhs });
-  const playerFinal = state.sessions.some((s) => s.type === "player" && s.status === "completed");
+  // The main auction's sales are final once its player auction completes; Auction 2's once it does.
+  const playerFinal = cur.round === 2 ? cur.status === "completed" : state.sessions.some((s) => s.type === "player" && s.round === 1 && s.status === "completed");
   const soldOnly = (f: typeof feedPayload) => (f?.lots ?? []).filter((l) => l.status === "sold");
-  const label = TYPE_LABEL[cur.type];
+  const label = sessionLabel(cur.type, state.franchiseEnabled, cur.round);
 
   const controls = (
     <div className="flex flex-wrap gap-2">
@@ -246,6 +261,13 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
         <span>Bid timer {cur.bidTimerSeconds}s</span>
         <span>Nomination {cur.nominationTimeoutSeconds}s</span>
         <span>Between lots {cur.intermissionSeconds}s</span>
+        {cur.rtm && (
+          <span>
+            RTM {cur.rtm.cards} card{cur.rtm.cards === 1 ? "" : "s"} each · decide {cur.rtm.seconds}s ·{" "}
+            {cur.rtm.finalRaise ? `final raise ${cur.rtm.raiseSeconds}s` : "no final raise"} · a card is used {cur.rtm.cardUse === "match" ? "on a Match" : "when the team gets him"}
+          </span>
+        )}
+        {cur.releases && <span>{releaseSettingsLine(cur.releases, istWhen)}</span>}
         {cur.type === "player" && extras.short.length > 0 && (
           <span className="text-amber-200">Short of a full squad: {extras.short.map((s) => `${s.name} (${s.needed})`).join(", ")}</span>
         )}
@@ -263,10 +285,26 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
         </div>
       )}
 
+      {cur.round === 2 && cur.status === "pending" && cur.releases && view && (
+        <ReleaseOverview
+          view={view}
+          teams={state.teams.map((t) => ({ id: t.id, name: t.displayName }))}
+          data={extras.auction2}
+          settings={cur.releases}
+          sessionId={cur.sessionId}
+          now={clock}
+          busy={busy}
+          act={act}
+        />
+      )}
+
       {cur.status === "completed" && view && (
         <FinalResults
           theme={theme}
-          teams={cricketFinalResults(view, cur.type).map((t) => ({ ...t, items: t.items.map((i) => ({ ...i, chip: <PlayerChips role={i.role} teamCode={i.teamCode} overseas={i.overseas} /> })) }))}
+          teams={cricketFinalResults(view, { id: cur.sessionId, type: cur.type, round: cur.round }).map((t) => ({
+            ...t,
+            items: t.items.map((i) => ({ ...i, chip: <PlayerChips role={i.role} teamCode={i.teamCode} overseas={i.overseas} /> })),
+          }))}
           formatMoney={formatLakhs}
         />
       )}
@@ -276,7 +314,19 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
           {running && (
             <div className="lg:col-span-3">
               {lot ? (
-                <LotPanel theme={theme} state={state} view={view} clock={clock} nameOf={nameOf} slug={slug} refresh={refresh} readOnly ringSize={96} />
+                <LotPanel
+                  theme={theme}
+                  state={state}
+                  view={view}
+                  clock={clock}
+                  nameOf={nameOf}
+                  slug={slug}
+                  refresh={refresh}
+                  readOnly
+                  ringSize={96}
+                  // The error, if any, shows at the top of the room.
+                  hostRtm={async (decision, amount) => ((await act({ action: "rtm", sessionId: cur.sessionId, lotId: lot.id, decision, amount })) ? null : "")}
+                />
               ) : cur.intermissionUntil ? (
                 <SoldMoment theme={theme} outcome={soldMoment} secondsLeft={secondsUntil(cur.intermissionUntil, clock)} maxSeconds={Math.max(1, cur.intermissionSeconds)} />
               ) : (
@@ -302,14 +352,19 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
         <LiveFeed title={cur.status === "completed" ? "Auction log" : "Live Feed"} entries={feed} maxHeightClass="max-h-96" />
         <SalesCorrections
           groups={[
-            { title: label, lots: soldOnly(feedPayload) },
-            ...(otherSession ? [{ title: TYPE_LABEL.franchise, lots: soldOnly(otherFeed) }] : []),
+            { title: label, lots: soldOnly(feedPayload), final: playerFinal },
+            ...(otherSession
+              ? [
+                  cur.round === 2
+                    ? { title: "Main auction", lots: soldOnly(otherFeed), final: true }
+                    : { title: sessionLabel("franchise", true), lots: soldOnly(otherFeed), final: playerFinal },
+                ]
+              : []),
           ]}
           teams={state.teams.map((t) => ({ id: t.id, name: t.displayName }))}
           nameOf={nameOf}
           busy={busy}
           act={act}
-          final={playerFinal}
         />
       </div>
     </>

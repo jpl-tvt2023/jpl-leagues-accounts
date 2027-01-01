@@ -16,6 +16,8 @@ import { CricketOrderTable } from "@/components/cricket/auction/CricketOrderTabl
 import { LotPanel } from "@/components/cricket/auction/LotPanel";
 import { NominatePicker, type NomineePick } from "@/components/cricket/auction/NominatePicker";
 import { PlayerChips } from "@/components/cricket/auction/PlayerChips";
+import { istWhen, ReleasedPlayers, ReleasePanel } from "@/components/cricket/auction/ReleasePanel";
+import { releaseSettingsLine } from "@/components/cricket/auction/release-view";
 import { WaitingCard } from "@/components/cricket/auction/WaitingCard";
 import { WishlistTab } from "@/components/cricket/auction/WishlistTab";
 import { cricketSoldMoment } from "@/components/cricket/auction/outcome-view";
@@ -27,14 +29,14 @@ import { buildCricketFeed } from "@/lib/sports/cricket/auction/feed-view";
 import { cricketFinalResults } from "@/lib/sports/cricket/auction/results-view";
 import type { LeagueView } from "@/lib/sports/cricket/league";
 import { CricketShell, Card } from "../_components/CricketShell";
+import { sessionLabel } from "@/components/cricket/view-helpers";
 
-const TYPE_LABEL = { franchise: "Franchise auction", player: "Player auction" } as const;
 
 const secondsUntil = (iso: string | null, at: number) => (iso ? Math.max(0, Math.ceil((new Date(iso).getTime() - at) / 1000)) : 0);
 
-/** The league view's results for a session type, as FinalResults cards (chips for players). */
-function resultCards(view: LeagueView, type: "franchise" | "player", myTeamId: string | null): ResultTeam[] {
-  return cricketFinalResults(view, type).map((t) => ({
+/** The league view's results for a session, as FinalResults cards (chips for players). */
+function resultCards(view: LeagueView, session: { id: string; type: "franchise" | "player"; round?: number }, myTeamId: string | null): ResultTeam[] {
+  return cricketFinalResults(view, session).map((t) => ({
     ...t,
     isMe: t.id === myTeamId,
     items: t.items.map((i) => ({ ...i, chip: <PlayerChips role={i.role} teamCode={i.teamCode} overseas={i.overseas} /> })),
@@ -58,8 +60,9 @@ export default function CricketAuctionRoomPage() {
   const myTeamId = state?.myTeamId ?? null;
   const me = state?.teams.find((t) => t.id === myTeamId) ?? null;
 
-  // The league view knows every player and squad; refresh it when something sells or the session changes.
-  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}` : null;
+  // The league view knows every player and squad; refresh it when something sells, the session
+  // changes, or Auction 2's releases are confirmed (they leave their squads).
+  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}:${cur?.releases?.confirmedAt ?? ""}` : null;
   useEffect(() => {
     if (saleKey) reloadView();
   }, [saleKey, reloadView]);
@@ -77,7 +80,20 @@ export default function CricketAuctionRoomPage() {
   const pauseLeft = cur && !lot ? secondsUntil(cur.intermissionUntil, clock) : 0;
   const nominationLeft = cur && !lot ? secondsUntil(cur.nominationDeadline, clock) : 0;
   const myTurn = !!me && cur?.status === "active" && !lot && !cur.intermissionUntil && cur.nominatorTeamId === me.id && !!cur.nominationDeadline;
-  const alerts = useAuctionAlerts({ myTurn, lotKey: lot?.id ?? null, leaderIsMe: !!me && lot?.currentHighBidderId === me.id, lotName: lot?.name ?? null }, { enabled: !!myTeamId });
+  // A Right to Match decision waiting on you is a turn too: the holder's at the offer and the
+  // rematch, the highest bidder's at the final raise.
+  const rtmPhase = lot?.rtm?.phase ?? null;
+  const myRtmMove = !!me && cur?.status === "active" && !!rtmPhase && (rtmPhase === "raise" ? lot!.currentHighBidderId : lot!.rtm!.holderTeamId) === me.id;
+  const alerts = useAuctionAlerts(
+    {
+      myTurn: myTurn || myRtmMove,
+      lotKey: lot?.id ?? null,
+      leaderIsMe: !!me && lot?.currentHighBidderId === me.id,
+      lotName: lot?.name ?? null,
+      turnTitle: myRtmMove ? (rtmPhase === "raise" ? "Your final raise" : "Your Right to Match decision") : null,
+    },
+    { enabled: !!myTeamId },
+  );
 
   // Nomination: pick any time, nominate on your turn.
   const [picked, setPicked] = useState<NomineePick>(null);
@@ -137,10 +153,16 @@ export default function CricketAuctionRoomPage() {
   const ownNameOf = (id: string | null | undefined) => (id ? (state?.teams.find((t) => t.id === id)?.name ?? "—") : "—");
   const feed = buildCricketFeed(feedPayload, lot, { nameOf, ownNameOf, money: formatLakhs });
   const franchiseDone = state?.sessions.some((s) => s.type === "franchise" && s.status === "completed") ?? false;
+  const mainSession = state?.sessions.find((s) => s.type === "player" && s.round === 1) ?? null;
   const done =
     !!state && !!cur && cur.status === "active" && !lot && !cur.intermissionUntil && !cur.nominationDeadline &&
     (cur.type === "franchise" ? state.teams.every((t) => t.franchiseId !== null) : state.teams.every((t) => t.squadSize >= t.cap));
   const showTabs = !!me && !!view && cur?.status !== "completed";
+  const rtmHolders = new Map((state?.rtmRights ?? []).map((r) => [r.playerId, r.teamId]));
+  const rtmHolderOf = (playerId: number) => {
+    const teamId = rtmHolders.get(playerId);
+    return teamId ? { name: nameOf(teamId), mine: teamId === myTeamId } : null;
+  };
 
   return (
     <CricketShell currentPage="auction" title={cur ? undefined : "Auction"} loading={!state} error={error} maxWidth="7xl" hideBottomNav>
@@ -154,7 +176,7 @@ export default function CricketAuctionRoomPage() {
           <RoomHeader
             theme={theme}
             status={cur.status}
-            title={TYPE_LABEL[cur.type]}
+            title={sessionLabel(cur.type, state.franchiseEnabled, cur.round)}
             titleAs="h1"
             subtitle={cur.soldCount > 0 ? `${cur.soldCount} sold` : undefined}
             live={running ? connected : null}
@@ -172,7 +194,7 @@ export default function CricketAuctionRoomPage() {
           {cur.status === "pending" && (
             <>
               <div className="mb-4 rounded-2xl border border-green-500/30 bg-gradient-to-br from-green-500/10 to-slate-900/40 p-6 text-center backdrop-blur">
-                <div className="mb-2 text-[11px] uppercase tracking-widest text-green-300">{TYPE_LABEL[cur.type]} scheduled</div>
+                <div className="mb-2 text-[11px] uppercase tracking-widest text-green-300">{sessionLabel(cur.type, state.franchiseEnabled, cur.round)} scheduled</div>
                 {cur.scheduledAt ? (
                   <>
                     <ScheduledCountdown scheduledAt={cur.scheduledAt} now={now} />
@@ -188,14 +210,27 @@ export default function CricketAuctionRoomPage() {
                   <span>Bid timer: {cur.bidTimerSeconds}s</span>
                   <span>Nomination timeout: {cur.nominationTimeoutSeconds}s</span>
                   <span>Between lots: {cur.intermissionSeconds}s</span>
+                  {cur.rtm && (
+                    <span>
+                      Right to Match: {cur.rtm.cards} card{cur.rtm.cards === 1 ? "" : "s"} each{cur.rtm.finalRaise ? ", with a final raise" : ""}
+                    </span>
+                  )}
+                  {cur.releases && <span>{releaseSettingsLine(cur.releases, istWhen)}</span>}
                   <span>{state.teams.length} teams</span>
                 </div>
               </div>
-              {cur.type === "player" && franchiseDone && view && <FinalResults theme={theme} title="Franchise auction results" teams={resultCards(view, "franchise", myTeamId)} formatMoney={formatLakhs} />}
+              {cur.round === 2 && cur.releases && me && view && <ReleasePanel slug={slug} view={view} myTeamId={me.id} settings={cur.releases} now={clock} />}
+              {cur.round === 2 && view && <ReleasedPlayers view={view} nameOf={nameOf} />}
+              {cur.round === 2 && mainSession && view && (
+                <FinalResults theme={theme} title="Main auction results" teams={resultCards(view, { id: mainSession.id, type: "player", round: 1 }, myTeamId)} formatMoney={formatLakhs} />
+              )}
+              {cur.round === 1 && cur.type === "player" && franchiseDone && view && (
+                <FinalResults theme={theme} title="Franchise auction results" teams={resultCards(view, { id: "", type: "franchise" }, myTeamId)} formatMoney={formatLakhs} />
+              )}
             </>
           )}
 
-          {cur.status === "completed" && view && <FinalResults theme={theme} teams={resultCards(view, cur.type, myTeamId)} formatMoney={formatLakhs} />}
+          {cur.status === "completed" && view && <FinalResults theme={theme} teams={resultCards(view, { id: cur.sessionId, type: cur.type, round: cur.round }, myTeamId)} formatMoney={formatLakhs} />}
 
           {running && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
@@ -254,7 +289,7 @@ export default function CricketAuctionRoomPage() {
                   items={cur.type === "franchise" ? [{ id: "nominate" as const, label: "Nominate" }] : [{ id: "wishlist" as const, label: "Wishlist" }, { id: "nominate" as const, label: "Nominate" }]}
                 />
                 {cur.type === "player" && tab === "wishlist" ? (
-                  <WishlistTab view={view!} wishlist={wishlist} />
+                  <WishlistTab view={view!} wishlist={wishlist} rtmHolderOf={rtmHolderOf} />
                 ) : (
                   <NominatePicker
                     theme={theme}
@@ -288,7 +323,7 @@ export default function CricketAuctionRoomPage() {
   );
 }
 
-/** Your purse, squad and how much you may bid; redeem a penalty slot. */
+/** Your purse, squad, how much you may bid and RTM cards left; redeem a penalty slot. */
 function MyStrip({ state, slug, redeemPrice, refresh }: { state: RoomState; slug: string; redeemPrice: number | null; refresh: () => void }) {
   const me = state.teams.find((t) => t.id === state.myTeamId)!;
   const [busy, setBusy] = useState(false);
@@ -323,6 +358,15 @@ function MyStrip({ state, slug, redeemPrice, refresh }: { state: RoomState; slug
         <span>
           You can bid up to <span className="font-mono font-semibold text-white">{formatLakhs(me.maxBid)}</span>
         </span>
+        {state.current?.rtm && (
+          <span title="Right to Match cards: match the winning bid for a player you released last season">
+            RTM cards{" "}
+            <span className="font-semibold text-amber-200">
+              {me.rtmCardsLeft} of {state.current.rtm.cards}
+            </span>{" "}
+            left
+          </span>
+        )}
       </div>
       {me.penaltySlots > 0 && (
         <div className="flex items-center gap-2">

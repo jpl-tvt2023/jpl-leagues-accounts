@@ -158,7 +158,8 @@ const FORMAT_OPTIONS: Record<string, { value: string; label: string; description
     { value: "fpl-classic", label: "FPL Classic (public)", description: "Mirrors an official FPL mini-league — public, read-only, no team logins" },
   ],
   cricket: [
-    { value: "cricket-auction", label: "Classic Cricket Auction", description: "Franchise + player auctions on an uploaded tournament (e.g. IPL) — total points league" },
+    { value: "cricket-simple", label: "Simple Cricket Auction", description: "One player auction on an uploaded tournament (e.g. IPL): buy your squad, every player scores — can also bring in squads from a league already running" },
+    { value: "cricket-auction", label: "Classic Cricket Auction", description: "Franchise + player auctions on an uploaded tournament (e.g. IPL), with a synergy boost for your franchise's players — total points league" },
   ],
 };
 const CHIP_OPTIONS: { code: string; name: string; description: string }[] = [
@@ -1719,7 +1720,7 @@ This overwrites winners that have already been announced. The previous winners a
                               } else if (isCricketFormat(opt.value)) {
                                 // Cricket: settings live in their own form (CricketSettingsForm) on the details step.
                                 setLeagueForm({ ...leagueForm, format: opt.value, teamSize: 10, groupCount: 0, playoffStartGw: 39, enabledChips: [] });
-                                setCricketSettings(defaultCricketSettings());
+                                setCricketSettings(defaultCricketSettings("", opt.value));
                               } else {
                                 setLeagueForm({ ...leagueForm, format: opt.value });
                               }
@@ -2044,6 +2045,7 @@ This overwrites winners that have already been announced. The previous winners a
                       ) : isCricketFormat(leagueForm.format) ? (
                         <div className="sm:col-span-2">
                           <CricketSettingsForm
+                            format={leagueForm.format}
                             value={cricketSettings}
                             onChange={setCricketSettings}
                             managers={leagueForm.teamSize}
@@ -2094,14 +2096,14 @@ This overwrites winners that have already been announced. The previous winners a
                             <p className="text-gray-500 text-xs mt-1">Scoring begins here. Gameweeks before it are never created for this league.</p>
                           </div>
                           <div>
-                            <label className="block text-sm text-gray-300 mb-1">Release Gameweeks</label>
+                            <label className="block text-sm text-gray-300 mb-1">Mini-Auction Gameweeks</label>
                             <input
                               type="text" required value={leagueForm.releaseCycleGws}
                               onChange={e => setLeagueForm({ ...leagueForm, releaseCycleGws: e.target.value })}
                               placeholder="10, 20, 30"
                               className="w-full rounded-lg border border-white/10 bg-white/5 px-4 py-2.5 text-white placeholder-gray-500 focus:border-yellow-500 focus:outline-none"
                             />
-                            <p className="text-gray-500 text-xs mt-1">Comma-separated. Pending releases finalize at these gameweeks (must be on or after the starting gameweek).</p>
+                            <p className="text-gray-500 text-xs mt-1">Comma-separated. When mini-auctions are planned — shown on the rules page (must be on or after the starting gameweek). Releases confirm 24h before each scheduled mini-auction.</p>
                           </div>
                           <div className="sm:col-span-2">
                             <label className="flex items-center gap-3 rounded-lg border border-white/10 bg-white/5 px-4 py-3 cursor-pointer hover:bg-white/10 transition">

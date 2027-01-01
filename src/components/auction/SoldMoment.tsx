@@ -4,7 +4,17 @@ import type { RoomTheme } from "./theme";
 
 /** What the pause between turns shows, already worded for the room. */
 export type SoldMomentView =
-  | { type: "sold"; lotNumber?: number | null; itemName: string; identity?: ReactNode; winnerName: string; winnerIsMe: boolean; price: string }
+  | {
+      type: "sold";
+      lotNumber?: number | null;
+      itemName: string;
+      identity?: ReactNode;
+      winnerName: string;
+      winnerIsMe: boolean;
+      price: string;
+      /** How it was won, when that's news: e.g. "Right to Match". */
+      tag?: string;
+    }
   | { type: "unsold"; itemName: string }
   | { type: "missed"; teamName: string; detail: string };
 
@@ -39,6 +49,7 @@ export function SoldMoment({ theme, outcome, secondsLeft, maxSeconds }: { theme:
             to <span className={`font-bold ${outcome.winnerIsMe ? theme.accentText : "text-white"}`}>{outcome.winnerName}{outcome.winnerIsMe && " (YOU)"}</span> for{" "}
             <span className={`font-mono font-bold ${theme.amountText}`}>{outcome.price}</span>
           </p>
+          {outcome.tag && <span className="rounded-full border border-amber-400/40 bg-amber-400/15 px-3 py-0.5 text-xs font-bold text-amber-200">{outcome.tag}</span>}
         </>
       )}
       {outcome.type === "unsold" && (

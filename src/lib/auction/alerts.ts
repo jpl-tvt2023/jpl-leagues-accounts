@@ -15,6 +15,8 @@ export interface AlertSignal {
   /** This manager holds the open lot's top bid. */
   leaderIsMe: boolean;
   lotName?: string | null;
+  /** What the turn is, for the flashing title (default: nominating), e.g. a Right to Match decision. */
+  turnTitle?: string | null;
 }
 
 /**
@@ -30,8 +32,8 @@ export function detectAlerts(prev: AlertSignal | null, next: AlertSignal): Alert
 }
 
 /** The tab title shown while an alert flashes. */
-export function alertTitle(kind: AlertKind, lotName?: string | null): string {
-  return kind === "turn" ? "(!) Your turn to nominate" : `(!) Outbid${lotName ? ` on ${lotName}` : ""}`;
+export function alertTitle(kind: AlertKind, lotName?: string | null, turnTitle?: string | null): string {
+  return kind === "turn" ? `(!) ${turnTitle || "Your turn to nominate"}` : `(!) Outbid${lotName ? ` on ${lotName}` : ""}`;
 }
 
 /** The tab title at flash tick `tick`: the alert on even ticks, the page's own title on odd ones. */

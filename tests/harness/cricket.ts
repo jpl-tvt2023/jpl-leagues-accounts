@@ -4,6 +4,7 @@
  */
 
 import { expect, type APIRequestContext } from "@playwright/test";
+import { apiSignInSuperadmin } from "./auth";
 
 type Row = Record<string, string | number>;
 
@@ -135,12 +136,21 @@ export async function uploadCricketSheet(request: APIRequestContext, tournamentI
   return c.body;
 }
 
-/** A tournament with the whole mini dataset loaded (no points). */
-export async function seedMiniTournament(request: APIRequestContext, name: string): Promise<{ id: string; slug: string }> {
+/**
+ * The mini fixtures one a day from `from`'s date (India time) at 19:30 IST — for a season still to
+ * come. MINI_CRICKET's own dates (April 2026) are past, and Auction 2 runs only before the first match.
+ */
+export function miniFixturesFrom(from: Date): Row[] {
+  const IST_MS = (5 * 60 + 30) * 60 * 1000;
+  return MINI_CRICKET.fixtures.map((f, i) => ({ ...f, start_time_ist: `${new Date(from.getTime() + IST_MS + i * 86_400_000).toISOString().slice(0, 10)} 19:30` }));
+}
+
+/** A tournament with the whole mini dataset loaded (no points); `fixturesFrom` dates its fixtures from then on. */
+export async function seedMiniTournament(request: APIRequestContext, name: string, opts: { fixturesFrom?: Date } = {}): Promise<{ id: string; slug: string }> {
   const t = await createCricketTournament(request, name);
   await uploadCricketSheet(request, t.id, "teams", MINI_CRICKET.teams);
   await uploadCricketSheet(request, t.id, "players", MINI_CRICKET.players);
-  await uploadCricketSheet(request, t.id, "fixtures", MINI_CRICKET.fixtures);
+  await uploadCricketSheet(request, t.id, "fixtures", opts.fixturesFrom ? miniFixturesFrom(opts.fixturesFrom) : MINI_CRICKET.fixtures);
   return t;
 }
 
@@ -149,6 +159,8 @@ export interface CricketLeagueRef {
   slug: string;
   name: string;
   teamSize: number;
+  /** The league's invite link token (members leagues get one when created). */
+  inviteToken: string | null;
 }
 
 /** Squad rules small enough for the mini dataset (24 players): 4–6 players, at least 1 WK and 1 BOWL. */
@@ -161,26 +173,40 @@ export const MINI_SQUAD_RULES = {
   maxOverseas: null,
 };
 
-/** A Classic Cricket Auction league on `tournamentId` (signed in as the superadmin). */
+/** A Simple league's squad for the mini dataset: exactly 4 players, any mix of roles. */
+export const MINI_SIMPLE_SQUAD_RULES = {
+  minSize: 4,
+  maxSize: 4,
+  roleMin: { WK: 0, BAT: 0, AR: 0, BOWL: 0 },
+  roleMax: { WK: null, BAT: null, AR: null, BOWL: null },
+  maxPerRealTeam: null,
+  maxOverseas: null,
+};
+
+/**
+ * A cricket league on `tournamentId` (signed in as the superadmin): Classic Cricket Auction by
+ * default, or `format: "cricket-simple"` for a Simple one (size-only squads, no franchises).
+ */
 export async function createCricketAuctionLeague(
   request: APIRequestContext,
-  opts: { tournamentId: string; teams?: number; slug?: string; settings?: Record<string, unknown> },
+  opts: { tournamentId: string; teams?: number; slug?: string; format?: "cricket-auction" | "cricket-simple"; settings?: Record<string, unknown> },
 ): Promise<CricketLeagueRef> {
   const slug = opts.slug ?? `ck-${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2, 4)}`;
+  const simple = opts.format === "cricket-simple";
   const res = await request.post("/api/superadmin/leagues", {
     data: {
       slug,
       name: `Cricket ${slug}`,
       sport: "cricket",
-      format: "cricket-auction",
+      format: opts.format ?? "cricket-auction",
       season: "2026",
       teamSize: opts.teams ?? 4,
       cricket: {
         tournamentId: opts.tournamentId,
         purse: 1000,
-        squadRules: MINI_SQUAD_RULES,
-        franchiseAuctionEnabled: true,
-        franchiseBoostPercent: 20,
+        squadRules: simple ? MINI_SIMPLE_SQUAD_RULES : MINI_SQUAD_RULES,
+        franchiseAuctionEnabled: !simple,
+        franchiseBoostPercent: simple ? 0 : 20,
         penaltyRedeemPrice: 25,
         bidTimerSeconds: 20,
         nominationTimeoutSeconds: 60,
@@ -190,5 +216,95 @@ export async function createCricketAuctionLeague(
   });
   const body = await res.json();
   expect(res.status(), JSON.stringify(body)).toBe(200);
-  return { id: body.id, slug: body.slug, name: body.name, teamSize: body.teamSize };
+  return { id: body.id, slug: body.slug, name: body.name, teamSize: body.teamSize, inviteToken: body.invite?.token ?? null };
+}
+
+/** A carry-over response body, loosely typed for assertions. */
+export type CarryOverBody = Record<string, unknown> & { error?: string; validationHash?: string; canCommit?: boolean; issues?: unknown[]; changes?: unknown[] };
+
+/** POST to a league's carry-over route as the superadmin: { status, body }. */
+export async function postCarryOver(request: APIRequestContext, slug: string, body: Record<string, unknown>): Promise<{ status: number; body: CarryOverBody }> {
+  await apiSignInSuperadmin(request);
+  const res = await request.post(`/api/admin/${slug}/cricket/carry-over`, { data: body });
+  return { status: res.status(), body: await res.json().catch(() => ({})) };
+}
+
+/** Validate then commit a carry-over (confirming changes); fails the test unless it saves. */
+export async function commitCarryOver(request: APIRequestContext, slug: string, body: { teams: Row[]; squads: Row[]; released?: Row[]; topUp: number }): Promise<CarryOverBody> {
+  const v = await postCarryOver(request, slug, { mode: "validate", ...body });
+  expect(v.status, JSON.stringify(v.body)).toBe(200);
+  expect(v.body.canCommit, JSON.stringify(v.body.issues)).toBe(true);
+  const c = await postCarryOver(request, slug, { mode: "commit", ...body, validationHash: v.body.validationHash, confirmChanges: true });
+  expect(c.status, JSON.stringify(c.body)).toBe(200);
+  return c.body;
+}
+
+/** The parts of the auction room's snapshot (GET /api/cricket/auction/state) the specs read. */
+export type CricketAuctionSnapshot = {
+  myTeamId: string | null;
+  sessions: Array<{ id: string; type: "franchise" | "player"; round: number; status: string; ring: string[]; orderPlanned: boolean }>;
+  current: null | {
+    sessionId: string;
+    type: "franchise" | "player";
+    round: number;
+    status: string;
+    /** Auction 2's release settings (never the marks); null for any other session. */
+    releases: null | { maxReleases: number; refundPercent: number; closeAt: string | null; confirmedAt: string | null };
+    orderPlanned: boolean;
+    nominatorTeamId: string | null;
+    nominationDeadline: string | null;
+    intermissionUntil: string | null;
+    ring: string[];
+    makeupQueue: string[];
+    lastOutcome: null | { type: "sold" | "penalised" | "skipped"; teamId: string | null; price?: number; kind?: string; name?: string; viaRtm?: boolean };
+    /** RTM settings; null without RTM. */
+    rtm: null | { cards: number; finalRaise: boolean; seconds: number; raiseSeconds: number; cardUse: "win" | "match" };
+    lot: null | {
+      id: string;
+      kind: string;
+      name: string;
+      currentHighBid: number;
+      currentHighBidderId: string;
+      nextMinBid: number;
+      expiresAt: string;
+      playerId: number | null;
+      cricketTeamId: number | null;
+      history: Array<{ teamId: string; amount: number; type: string }>;
+      rtm: null | { holderTeamId: string; holderCardsLeft: number; phase: "offer" | "raise" | "rematch" | null; holderCanMatch: boolean; raiseMin: number };
+    };
+  };
+  teams: Array<{ id: string; purse: number; maxBid: number; canBid: boolean; penaltySlots: number; squadSize: number; franchiseId: number | null; rtmCardsLeft: number }>;
+  rtmRights: Array<{ playerId: number; teamId: string }>;
+  franchises: Array<{ id: number; code: string; openingPrice: number; ownerTeamId: string | null }>;
+  sales: Array<{ lotId: string; teamId: string; price: number; viaRtm: boolean }>;
+};
+
+/** The room's state as whoever `request` is signed in as (each read also advances the clock). */
+export async function cricketAuctionState(request: APIRequestContext, slug: string): Promise<CricketAuctionSnapshot> {
+  const res = await request.get(`/api/cricket/auction/state?league=${slug}`);
+  expect(res.status()).toBe(200);
+  return res.json();
+}
+
+/** Poll the room's state until `pred` holds. A started session opens its first window on a read. */
+export async function waitForCricketAuction(
+  request: APIRequestContext,
+  slug: string,
+  pred: (s: CricketAuctionSnapshot) => boolean,
+  timeoutMs = 40_000,
+): Promise<CricketAuctionSnapshot> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const s = await cricketAuctionState(request, slug);
+    if (pred(s)) return s;
+    if (Date.now() > end) throw new Error(`timed out waiting; last state: ${JSON.stringify(s.current)}`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** POST an auction action as the superadmin: { status, body }. */
+export async function cricketAuctionAdmin(request: APIRequestContext, slug: string, body: Record<string, unknown>) {
+  await apiSignInSuperadmin(request);
+  const res = await request.post(`/api/admin/${slug}/cricket/auction`, { data: body });
+  return { status: res.status(), body: await res.json() };
 }

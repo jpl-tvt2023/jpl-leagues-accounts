@@ -3,7 +3,8 @@
 
 import { db, teams, leagues, auctionOwnership, auctionScores, auctionClubOwnership, tradeProposals, gameweeks, teamPenalties, teamSlotUnlocks } from "../../../../db";
 import { eq, and, or, isNotNull } from "drizzle-orm";
-import { calculateRefund } from "./economy";
+import { creditedRefund } from "./economy";
+import { breakdownFromSnapshot, formatRefundBreakdown } from "./release-refund";
 import { getPlTeamFullName } from "../../data/pl-team-full-names";
 
 export type TransactionType =
@@ -162,32 +163,36 @@ export async function buildTeamLedger(leagueId: string, teamId: string): Promise
     });
   }
 
-  // 2. Purchases + releases
+  // 2. Purchases + releases. A player received in a trade was never bought by this team — the
+  // trade's own entries below carry its money — so only rows bought at auction are purchases. A
+  // seller keeps his traded-away player's row ("transferred"), and with it his purchase.
   for (const o of ownership) {
-    entries.push({
-      id: `purchase-${o.id}`,
-      type: "purchase",
-      date: o.createdAt.toISOString(),
-      gw: o.acquiredGw,
-      description: `Purchased ${o.playerName}`,
-      amount: -o.purchasePrice,
-      isPending: false,
-      metadata: {
-        playerName: o.playerName,
-        purchasePrice: o.purchasePrice,
-        ownershipId: o.id,
-      },
-    });
+    if (o.acquiredVia !== "trade") {
+      entries.push({
+        id: `purchase-${o.id}`,
+        type: "purchase",
+        date: o.createdAt.toISOString(),
+        gw: o.acquiredGw,
+        description: `Purchased ${o.playerName}`,
+        amount: -o.purchasePrice,
+        isPending: false,
+        metadata: {
+          playerName: o.playerName,
+          purchasePrice: o.purchasePrice,
+          ownershipId: o.id,
+        },
+      });
+    }
 
     if (o.status === "released") {
-      const refund = calculateRefund(o.purchasePrice);
-      const forfeit = o.purchasePrice - refund;
+      const refund = creditedRefund(o);
+      const forfeit = Math.max(0, o.purchasePrice - refund);
       entries.push({
         id: `refund-${o.id}`,
         type: "release_refund",
         date: o.updatedAt.toISOString(),
         gw: o.releasedGw,
-        description: `Released ${o.playerName} (50% refund, ${formatShort(forfeit)} forfeited)`,
+        description: `Released ${o.playerName} — ${refundBasis(o)}`,
         amount: refund,
         isPending: false,
         metadata: {
@@ -199,14 +204,14 @@ export async function buildTeamLedger(leagueId: string, teamId: string): Promise
         },
       });
     } else if (o.status === "pending_release") {
-      const refund = calculateRefund(o.purchasePrice);
-      const forfeit = o.purchasePrice - refund;
+      const refund = creditedRefund(o);
+      const forfeit = Math.max(0, o.purchasePrice - refund);
       entries.push({
         id: `pending-${o.id}`,
         type: "pending_release",
         date: o.updatedAt.toISOString(),
         gw: null,
-        description: `Pending release: ${o.playerName} (projected refund ${formatShort(refund)}, forfeit ${formatShort(forfeit)})`,
+        description: `Pending release: ${o.playerName} — projected ${refundBasis(o)}`,
         amount: 0,
         isPending: true,
         metadata: {
@@ -305,18 +310,19 @@ export async function buildTeamLedger(leagueId: string, teamId: string): Promise
       grossAmount = t.cashOffered; // target: receives positive, pays if negative
     }
 
-    // For cash-in, the actual amount received is net of the 5% transfer fee
+    // The receiver is credited the gross amount here and the 5% transfer fee comes off as its own
+    // entry below, so the two net to what executeTrade actually paid in. (Crediting the net here as
+    // well took the fee off twice.)
     const isReceiver = grossAmount > 0;
     const feeAmount = isReceiver ? Math.round(grossAmount * TRANSFER_FEE_RATE) : 0;
-    const netAmount = isReceiver ? grossAmount - feeAmount : grossAmount;
 
     entries.push({
       id: `trade-${t.id}`,
-      type: netAmount >= 0 ? "trade_cash_in" : "trade_cash_out",
+      type: grossAmount >= 0 ? "trade_cash_in" : "trade_cash_out",
       date: t.updatedAt.toISOString(),
       gw: null,
-      description: `Trade ${netAmount >= 0 ? "from" : "with"} ${counterpartyName}`,
-      amount: netAmount,
+      description: `Trade ${grossAmount >= 0 ? "from" : "with"} ${counterpartyName}`,
+      amount: grossAmount,
       isPending: false,
       metadata: {
         counterpartyTeam: counterpartyName,
@@ -455,11 +461,12 @@ export async function buildAllTeamsSummary(leagueId: string): Promise<TeamSummar
   return leagueTeams.map((t) => {
     const own = ownByTeam.get(t.id) ?? [];
     const sc = scoreByTeam.get(t.id) ?? [];
-    const totalSpent = own.reduce((s, o) => s + o.purchasePrice, 0);
+    // Only players this team bought — one received in a trade was paid for by its seller.
+    const totalSpent = own.filter((o) => o.acquiredVia !== "trade").reduce((s, o) => s + o.purchasePrice, 0);
     const totalIncome = sc.reduce((s, x) => s + x.payout, 0);
     const released = own.filter((o) => o.status === "released");
-    const totalRefunds = released.reduce((s, o) => s + calculateRefund(o.purchasePrice), 0);
-    const totalForfeited = released.reduce((s, o) => s + (o.purchasePrice - calculateRefund(o.purchasePrice)), 0);
+    const totalRefunds = released.reduce((s, o) => s + creditedRefund(o), 0);
+    const totalForfeited = released.reduce((s, o) => s + Math.max(0, o.purchasePrice - creditedRefund(o)), 0);
 
     return {
       teamId: t.id,
@@ -475,6 +482,23 @@ export async function buildAllTeamsSummary(leagueId: string): Promise<TeamSummar
       netPnL: initialBudget + totalIncome + totalRefunds - totalSpent,
     };
   });
+}
+
+/**
+ * How a release's refund was worked out, for its ledger line:
+ * "deadwood: 80% of £10.00M + £2.80M FMV gain = £10.80M". Rows priced before the breakdown was
+ * snapshotted say which old rule produced their amount.
+ */
+function refundBasis(o: {
+  purchasePrice: number;
+  releaseRefund: number | null;
+  releaseFmv: number | null;
+  deadwoodReason: string | null;
+}): string {
+  const b = breakdownFromSnapshot(o);
+  if (b) return `${b.deadwoodReason ? "deadwood: " : ""}${formatRefundBreakdown(b)}`;
+  const rule = o.releaseRefund == null ? "50% of purchase price" : "50% of FMV at release";
+  return `refund ${formatShort(creditedRefund(o))} (${rule})`;
 }
 
 function formatShort(amount: number): string {

@@ -14,6 +14,8 @@ export type PauseOutcome =
       teamId: string;
       price: number;
       lotNumber: number;
+      /** Bought with the Right to Match. */
+      viaRtm: boolean;
     }
   | { type: "penalised" | "skipped"; teamId: string | null };
 
@@ -34,6 +36,7 @@ export interface OutcomeSale {
   price: number;
   at: Date;
   lotNumber: number;
+  viaRtm: boolean;
 }
 
 /** The turn events a pause can follow (pause/resume and admin events are not turns). */
@@ -49,8 +52,8 @@ export function pickPauseOutcome(input: { lastEvent: OutcomeEvent | null; lastSa
   if (!lastEvent) return null;
   if (lastEvent.event === "penalised" || lastEvent.event === "skipped") return { type: lastEvent.event, teamId: lastEvent.teamId };
   if ((lastEvent.event === "nominated" || lastEvent.event === "auto-nominated") && lastSale && lastSale.at.getTime() >= lastEvent.at.getTime()) {
-    const { lotId, kind, name, playerId, cricketTeamId, teamId, price, lotNumber } = lastSale;
-    return { type: "sold", lotId, kind, name, playerId, cricketTeamId, teamId, price, lotNumber };
+    const { lotId, kind, name, playerId, cricketTeamId, teamId, price, lotNumber, viaRtm } = lastSale;
+    return { type: "sold", lotId, kind, name, playerId, cricketTeamId, teamId, price, lotNumber, viaRtm };
   }
   return null;
 }

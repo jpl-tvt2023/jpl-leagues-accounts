@@ -96,7 +96,7 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            `Release cycle gameweeks (${nextCycleGws.join(", ")}) fall before the new starting gameweek ` +
+            `Mini-auction gameweeks (${nextCycleGws.join(", ")}) fall before the new starting gameweek ` +
             `(GW${nextStartGw}). Send releaseCycleGws alongside startGameweek to set new boundaries.`,
         },
         { status: 400 }

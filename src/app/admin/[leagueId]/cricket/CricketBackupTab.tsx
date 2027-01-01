@@ -4,14 +4,23 @@ import { useEffect, useRef, useState } from "react";
 
 interface Snapshot {
   id: string;
-  trigger: "manual" | "player-auction-complete";
+  trigger: "manual" | "player-auction-complete" | "carry-over" | "auction-2-releases" | "auction-2-complete";
   createdAt: string;
   squads: number;
+  retained: number;
   franchises: number;
+  /** Players released in Auction 2 (confirmed). */
+  released?: number;
 }
 
 const BTN = "rounded-lg border border-white/15 px-4 py-2 text-sm font-semibold text-gray-200 hover:bg-white/10 disabled:opacity-50";
-const TRIGGER: Record<Snapshot["trigger"], string> = { manual: "Taken by hand", "player-auction-complete": "Player auction completed" };
+const TRIGGER: Record<Snapshot["trigger"], string> = {
+  manual: "Taken by hand",
+  "player-auction-complete": "Auction completed",
+  "carry-over": "Squads brought in (carry-over)",
+  "auction-2-releases": "Auction 2 releases confirmed",
+  "auction-2-complete": "Auction 2 completed",
+};
 
 /**
  * Backup, as in the FPL console: download the league's auction state, keep snapshots, restore one.
@@ -21,11 +30,14 @@ const TRIGGER: Record<Snapshot["trigger"], string> = { manual: "Taken by hand", 
 export function CricketBackupTab({
   leagueId,
   leagueSlug,
+  franchiseEnabled,
   onMessage,
   onRestored,
 }: {
   leagueId: string;
   leagueSlug: string;
+  /** False for a league with no franchise auction: the texts don't mention franchises. */
+  franchiseEnabled: boolean;
   onMessage: (m: { type: "success" | "error"; text: string }) => void;
   onRestored: () => void;
 }) {
@@ -46,8 +58,9 @@ export function CricketBackupTab({
     };
   }, [leagueId, version]);
 
+  const stateWords = franchiseEnabled ? "squad, franchise, purse and penalty" : "squad, purse and penalty";
   const confirmRestore = (what: string) => {
-    const typed = prompt(`Restore ${what}? Every squad, franchise, purse and penalty in this league is replaced.\n\nType the league slug (${leagueSlug}) to confirm:`);
+    const typed = prompt(`Restore ${what}? Every ${stateWords} in this league is replaced.\n\nType the league slug (${leagueSlug}) to confirm:`);
     return typed === leagueSlug;
   };
 
@@ -61,7 +74,7 @@ export function CricketBackupTab({
         return;
       }
       const c = body.counts as { squads: number; franchises: number; penalties: number };
-      onMessage({ type: "success", text: `Restored: ${c.squads} squad players, ${c.franchises} franchises, ${c.penalties} penalties.` });
+      onMessage({ type: "success", text: `Restored: ${c.squads} squad players, ${franchiseEnabled ? `${c.franchises} franchises, ` : ""}${c.penalties} penalties.` });
       onRestored();
     } finally {
       setBusy(false);
@@ -96,7 +109,7 @@ export function CricketBackupTab({
       <div>
         <h2 className="text-2xl font-bold text-white">Backup</h2>
         <p className="mt-1 text-sm text-gray-400">
-          A backup is the league&apos;s auction state: team names and purses, every squad, franchise and penalty, and the auction sessions. Tournament data
+          A backup is the league&apos;s auction state: team names and purses, every {stateWords}, and the auction sessions. Tournament data
           (players, fixtures, points) lives with the tournament and isn&apos;t part of it.
         </p>
       </div>
@@ -104,13 +117,13 @@ export function CricketBackupTab({
       <section className="rounded-2xl border border-white/10 bg-white/5 p-6">
         <h3 className="text-xl font-bold text-white">Backup current data</h3>
         <p className="mt-1 text-sm text-gray-400">
-          Downloads a .zip with backup.json (what a restore reads) and readable sheets: Teams, Squads, Franchises, Penalties, Settings.
+          Downloads a .zip with backup.json (what a restore reads) and readable sheets: Teams, Squads, {franchiseEnabled && "Franchises, "}Penalties, Settings.
         </p>
         <div className="mt-4 flex flex-wrap gap-3">
           <a href={`/api/admin/${leagueId}/cricket/backup`} className="rounded-lg bg-yellow-500 px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-yellow-400">
             Download Backup (.zip)
           </a>
-          <button type="button" disabled={busy} onClick={takeNow} className={BTN} title="Keeps a snapshot in the database. One is also kept automatically when the player auction completes.">
+          <button type="button" disabled={busy} onClick={takeNow} className={BTN} title="Keeps a snapshot in the database. One is also kept automatically when an auction completes.">
             Take backup now
           </button>
           <button type="button" disabled={busy} onClick={() => fileInput.current?.click()} className={BTN}>
@@ -122,7 +135,10 @@ export function CricketBackupTab({
 
       <section className="rounded-2xl border border-white/10 bg-white/5 p-6">
         <h3 className="text-sm font-semibold text-white">Saved snapshots</h3>
-        <p className="mt-1 text-xs text-gray-500">Kept when taken by hand, and automatically when the player auction completes (squads are final then).</p>
+        <p className="mt-1 text-xs text-gray-500">
+          Kept when taken by hand, and automatically: when the player auction completes, after squads are brought in, and for Auction 2 when its releases are
+          confirmed and when it completes.
+        </p>
         {snapshots === null ? (
           <p className="mt-3 text-sm text-gray-400">Loading…</p>
         ) : snapshots.length === 0 ? (
@@ -132,8 +148,10 @@ export function CricketBackupTab({
             {snapshots.map((s) => (
               <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="text-gray-200">
-                  {new Date(s.createdAt).toLocaleString("en-IN")} · <span className="text-gray-400">{TRIGGER[s.trigger]}</span> · {s.squads} squad players, {s.franchises}{" "}
-                  franchises
+                  {new Date(s.createdAt).toLocaleString("en-IN")} · <span className="text-gray-400">{TRIGGER[s.trigger]}</span> · {s.squads} squad players
+                  {s.retained > 0 && ` (${s.retained} retained)`}
+                  {franchiseEnabled && `, ${s.franchises} franchises`}
+                  {!!s.released && `, ${s.released} released in Auction 2`}
                 </span>
                 <span className="flex gap-3">
                   <a href={`/api/admin/${leagueId}/cricket/backups/${s.id}`} className="text-green-300 hover:underline">

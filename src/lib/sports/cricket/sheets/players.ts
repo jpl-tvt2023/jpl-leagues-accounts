@@ -164,7 +164,8 @@ export interface PlayersPlan {
 
 /**
  * The sheet replaces the whole player list. A player missing from the file is deleted, unless they
- * have points or are in someone's squad.
+ * have points, are in someone's squad, or a league still holds them (`heldPlayerIds`: a Right to
+ * Match, say).
  */
 export function planPlayers(
   existing: ExistingPlayer[],
@@ -173,6 +174,8 @@ export function planPlayers(
     teamIdByCode: Map<string, number>;
     playersWithPoints: Set<number>;
     ownedPlayerIds: Set<number>;
+    /** Players a league points at though nobody owns them, with why; they can't be deleted. */
+    heldPlayerIds?: Map<number, string>;
     auctionStarted: boolean;
   },
 ): PlayersPlan {
@@ -236,8 +239,11 @@ export function planPlayers(
   }
   for (const player of existing) {
     if (incomingCodes.has(player.code)) continue;
+    const held = ctx.heldPlayerIds?.get(player.id);
     if (ctx.ownedPlayerIds.has(player.id)) {
       plan.issues.push(error(0, `${player.name} (${player.code}) is missing from the file but is in a squad`));
+    } else if (held) {
+      plan.issues.push(error(0, `${player.name} (${player.code}) is missing from the file but ${held}`));
     } else if (ctx.playersWithPoints.has(player.id)) {
       plan.issues.push(error(0, `${player.name} (${player.code}) is missing from the file but has points; clear those fixtures' points first`));
     } else {

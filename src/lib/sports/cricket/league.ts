@@ -20,18 +20,23 @@ import {
   cricketSquadPlayers,
   cricketFranchiseOwnership,
   cricketAuctionSessions,
+  cricketReleases,
   type CricketRole,
 } from "@/lib/db";
 import { isCricketFormat } from "@/lib/sports/registry";
 import { parseSquadRules, ROLES, type SquadRules } from "./squad-rules";
+import { openingPurse } from "./league-settings";
 import { computeCricketStandings, type Standings } from "./scoring";
 import { cacheGet, cacheSet, leagueViewKey } from "./cache";
 import { playoffMatchesByTeam, playoffState, type PlayoffState } from "./match-counts";
+import { rtmOn, type RtmCardUse } from "./auction/rtm";
+import { sortSessions } from "./auction/rounds";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface CricketLeagueInfo {
-  league: { id: string; slug: string; name: string; season: string; teamSize: number };
+  /** `format` is "cricket-simple" or "cricket-auction" (Classic). */
+  league: { id: string; slug: string; name: string; season: string; format: string; teamSize: number };
   tournament: { id: string; name: string; kind: "league" | "window"; dataVersion: number };
   config: {
     purse: number;
@@ -43,6 +48,10 @@ export interface CricketLeagueInfo {
     nominationTimeoutSeconds: number;
     completedAt: string | null;
     stateVersion: number;
+    /** Carry-over: added to every carried team's purse left (0 when the league wasn't carried over). */
+    carryOverTopUp: number;
+    /** When squads and purses were brought in from the league's old season; null = not carried over. */
+    carriedOverAt: string | null;
   };
 }
 
@@ -67,7 +76,7 @@ export async function loadCricketLeague(ref: string): Promise<CricketLeagueInfo 
   if (!row || !isCricketFormat(row.format)) return null;
   const c = row.config;
   return {
-    league: { id: row.id, slug: row.slug, name: row.name, season: row.season, teamSize: row.teamSize },
+    league: { id: row.id, slug: row.slug, name: row.name, season: row.season, format: row.format, teamSize: row.teamSize },
     tournament: row.tournament,
     config: {
       purse: c.purse,
@@ -79,6 +88,8 @@ export async function loadCricketLeague(ref: string): Promise<CricketLeagueInfo 
       nominationTimeoutSeconds: c.nominationTimeoutSeconds,
       completedAt: c.completedAt ? c.completedAt.toISOString() : null,
       stateVersion: c.stateVersion,
+      carryOverTopUp: c.carryOverTopUp,
+      carriedOverAt: c.carriedOverAt ? c.carriedOverAt.toISOString() : null,
     },
   };
 }
@@ -100,8 +111,14 @@ export interface ViewTeam {
   franchise: { id: number; code: string; name: string; price: number } | null;
   purse: number;
   spent: number;
+  /** Purse left brought in by the carry-over import; null for a team that started on the league purse. */
+  carriedPurse: number | null;
+  /** What the team started this league's auction with (see `openingPurse`). */
+  openingPurse: number;
   penaltySlots: number;
   squadSize: number;
+  /** Squad players retained from the old league (carry-over), included in `squadSize`. */
+  retained: number;
   roleCounts: Record<CricketRole, number>;
   overseasCount: number;
 }
@@ -121,7 +138,12 @@ export interface ViewPlayer {
   points: number;
   matches: number;
   ownerTeamId: string | null;
+  /** What the owner paid (for a retained player, what it cost in the old league; 0 = not recorded). */
   price: number | null;
+  /** Brought in by the carry-over import rather than bought in this league's auction. */
+  retained: boolean;
+  /** The auction session he was bought in (the main auction or Auction 2); null if unowned or retained. */
+  sessionId: string | null;
 }
 
 export interface ViewFixture {
@@ -147,17 +169,43 @@ export interface LeagueView extends CricketLeagueInfo {
   players: ViewPlayer[];
   fixtures: ViewFixture[];
   standings: Standings;
-  /** Auction sessions, oldest first. Session status changes bump the state version, so this stays fresh. */
-  auctionSessions: Array<{ id: string; type: "franchise" | "player"; status: "pending" | "active" | "paused" | "completed"; scheduledAt: string | null; completedAt: string | null }>;
+  /**
+   * Auction sessions in the order they run — the main auction (round 1), then Auction 2 (round 2) —
+   * with their RTM settings (null without RTM). Session changes bump the state version, so this
+   * stays fresh.
+   */
+  auctionSessions: Array<{
+    id: string;
+    type: "franchise" | "player";
+    round: number;
+    status: "pending" | "active" | "paused" | "completed";
+    scheduledAt: string | null;
+    completedAt: string | null;
+    rtm?: { cards: number; finalRaise: boolean; seconds: number; raiseSeconds: number; cardUse: RtmCardUse } | null;
+    /** Auction 2's release settings (null for any other session). */
+    releases?: { maxReleases: number; refundPercent: number; closeAt: string | null; confirmedAt: string | null } | null;
+  }>;
+  /**
+   * Auction 2's confirmed releases: who let each player go, what he had cost and what came back.
+   * Marks still pending are private to their team, so they're never here.
+   */
+  releases: Array<{ teamId: string; playerId: number; price: number; refund: number; retained: boolean }>;
   builtAt: string;
 }
 
 async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
   const leagueId = info.league.id;
   const tid = info.tournament.id;
-  const [teamRows, realTeams, players, fixtures, points, squads, franchises, sessions] = await Promise.all([
+  const [teamRows, realTeams, players, fixtures, points, squads, franchises, sessions, releases] = await Promise.all([
     db
-      .select({ id: teams.id, name: teams.name, purse: cricketTeamState.purse, spent: cricketTeamState.spent, penaltySlots: cricketTeamState.penaltySlots })
+      .select({
+        id: teams.id,
+        name: teams.name,
+        purse: cricketTeamState.purse,
+        spent: cricketTeamState.spent,
+        penaltySlots: cricketTeamState.penaltySlots,
+        carriedPurse: cricketTeamState.carriedPurse,
+      })
       .from(teams)
       .leftJoin(cricketTeamState, eq(cricketTeamState.teamId, teams.id))
       .where(and(eq(teams.leagueId, leagueId), eq(teams.isGhost, false))),
@@ -171,6 +219,10 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
     db.select().from(cricketSquadPlayers).where(eq(cricketSquadPlayers.leagueId, leagueId)),
     db.select().from(cricketFranchiseOwnership).where(eq(cricketFranchiseOwnership.leagueId, leagueId)),
     db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, leagueId)),
+    db
+      .select({ teamId: cricketReleases.teamId, playerId: cricketReleases.playerId, price: cricketReleases.price, refund: cricketReleases.refund, acquiredVia: cricketReleases.acquiredVia })
+      .from(cricketReleases)
+      .where(and(eq(cricketReleases.leagueId, leagueId), eq(cricketReleases.status, "confirmed"))),
   ]);
 
   const realTeamById = new Map(realTeams.map((t) => [t.id, t]));
@@ -193,12 +245,14 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
     const real = f ? realTeamById.get(f.cricketTeamId) : undefined;
     const roleCounts = Object.fromEntries(ROLES.map((r) => [r, 0])) as Record<CricketRole, number>;
     let squadSize = 0;
+    let retained = 0;
     let overseasCount = 0;
     for (const s of squads) {
       if (s.teamId !== t.id) continue;
       const p = playerById.get(s.playerId);
       if (!p) continue;
       squadSize++;
+      if (s.acquiredVia === "retained") retained++;
       roleCounts[p.role]++;
       if (p.overseas) overseasCount++;
     }
@@ -209,8 +263,11 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
       franchise: real && f ? { id: real.id, code: real.code, name: real.name, price: f.price } : null,
       purse: t.purse ?? info.config.purse,
       spent: t.spent ?? 0,
+      carriedPurse: t.carriedPurse ?? null,
+      openingPurse: openingPurse(t.carriedPurse, info.config),
       penaltySlots: t.penaltySlots ?? 0,
       squadSize,
+      retained,
       roleCounts,
       overseasCount,
     };
@@ -260,6 +317,8 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
           matches: agg?.matches ?? 0,
           ownerTeamId: s?.teamId ?? null,
           price: s?.price ?? null,
+          retained: s?.acquiredVia === "retained",
+          sessionId: s?.sessionId ?? null,
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name)),
@@ -279,9 +338,20 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
       }))
       .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.series.localeCompare(b.series) || a.fixtureNo - b.fixtureNo),
     standings,
-    auctionSessions: sessions
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-      .map((s) => ({ id: s.id, type: s.type, status: s.status, scheduledAt: s.scheduledAt?.toISOString() ?? null, completedAt: s.completedAt?.toISOString() ?? null })),
+    auctionSessions: sortSessions(sessions).map((s) => ({
+        id: s.id,
+        type: s.type,
+        round: s.round,
+        status: s.status,
+        scheduledAt: s.scheduledAt?.toISOString() ?? null,
+        completedAt: s.completedAt?.toISOString() ?? null,
+        rtm: rtmOn(s) ? { cards: s.rtmCards, finalRaise: s.rtmFinalRaise, seconds: s.rtmSeconds, raiseSeconds: s.rtmRaiseSeconds, cardUse: s.rtmCardUse } : null,
+        releases:
+          s.round === 2
+            ? { maxReleases: s.maxReleases, refundPercent: s.releaseRefundPercent, closeAt: s.releasesCloseAt?.toISOString() ?? null, confirmedAt: s.releasesConfirmedAt?.toISOString() ?? null }
+            : null,
+      })),
+    releases: releases.map((r) => ({ teamId: r.teamId, playerId: r.playerId, price: r.price, refund: r.refund ?? 0, retained: r.acquiredVia === "retained" })),
     builtAt: new Date().toISOString(),
   };
 }

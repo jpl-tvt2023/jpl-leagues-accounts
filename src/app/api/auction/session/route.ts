@@ -609,8 +609,7 @@ export async function POST(request: NextRequest) {
 
   // When starting a mini-auction, finalize any pending player releases first
   if (newStatus === "active" && action === "start" && sessionRow[0].type === "mini-auction") {
-    const gwNumber = sessionRow[0].cycleNumber ?? 0;
-    await finalizePendingReleasesNow(leagueId, gwNumber);
+    await finalizePendingReleasesNow(leagueId);
     await invalidateLeaguePageCache(leagueId).catch((err) =>
       console.error("[auction/session] standings cache invalidation failed:", err)
     );

@@ -89,6 +89,8 @@ export type AuctionSquadRow = {
   "Acquired GW": number;
   "Released GW": number | null;
   Status: string;
+  /** "auction" (bought) | "trade" (received in a trade). */
+  "Acquired Via": string;
 };
 export type AuctionClubRow = {
   ID: string;
@@ -508,6 +510,7 @@ export async function generateBackupRows(leagueId: string): Promise<BackupRows> 
       "Acquired GW": o.acquiredGw,
       "Released GW": o.releasedGw ?? null,
       Status: o.status,
+      "Acquired Via": o.acquiredVia,
     }));
 
     auctionClubs = clubRows.map((c) => ({

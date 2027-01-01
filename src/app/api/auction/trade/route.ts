@@ -192,6 +192,16 @@ export async function POST(request: NextRequest) {
   const offered = await buildTradePlayers(offeredPlayerIds ?? []);
   const requested = await buildTradePlayers(requestedPlayerIds ?? []);
 
+  // Every player in a trade must be a live squad member. A released, pending-release or traded-away
+  // row used to be skipped here while its id was still stored on the proposal — a trade the approval
+  // step would then refuse — so refuse it now instead.
+  if (offered.length !== (offeredPlayerIds ?? []).length || requested.length !== (requestedPlayerIds ?? []).length) {
+    return NextResponse.json(
+      { error: "Every player in a trade must be in his team's active squad" },
+      { status: 400 }
+    );
+  }
+
   // Verify ownership: offered must belong to proposer, requested must belong to target
   for (const p of offered) {
     const own = await db.select().from(auctionOwnership).where(eq(auctionOwnership.id, p.ownershipId)).limit(1);
@@ -378,6 +388,14 @@ export async function PATCH(request: NextRequest) {
     return o ? { ownershipId: o.id, fplElementId: o.fplElementId, playerName: o.playerName, purchasePrice: o.purchasePrice, totalPoints: 0, elementType: o.elementType } : null;
   }).filter(Boolean) as TradePlayer[];
 
+  // A player who has since left the squad sinks the trade rather than being quietly dropped.
+  if (offeredFresh.length !== offeredIds.length || requestedFresh.length !== requestedIds.length) {
+    return NextResponse.json(
+      { error: "Trade is no longer valid — a player in it has left the squad it was offered from" },
+      { status: 400 }
+    );
+  }
+
   const revalidation = validateTradeProposal(
     offeredFresh,
     requestedFresh,
@@ -401,10 +419,15 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  await db
+  // Conditional, so a double-tap (or a reject racing this accept) can only win once.
+  const accepted = await db
     .update(tradeProposals)
     .set({ status: "accepted", updatedAt: new Date() })
-    .where(eq(tradeProposals.id, proposalId));
+    .where(and(eq(tradeProposals.id, proposalId), eq(tradeProposals.status, "pending")))
+    .returning({ id: tradeProposals.id });
+  if (accepted.length === 0) {
+    return NextResponse.json({ error: "Proposal is no longer pending" }, { status: 409 });
+  }
 
   const [leagueAcceptRow, targetAcceptRow, clubByTeamIdAcc] = await Promise.all([
     db.select({ slug: leagues.slug }).from(leagues).where(eq(leagues.id, proposal.leagueId)).limit(1),

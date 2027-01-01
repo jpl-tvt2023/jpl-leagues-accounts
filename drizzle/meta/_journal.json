@@ -211,6 +211,41 @@
       "when": 1791964800000,
       "tag": "0029_cricket_backups",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1792051200000,
+      "tag": "0030_auction_ownership_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1792137600000,
+      "tag": "0031_auction_release_breakdown",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1792224000000,
+      "tag": "0032_cricket_carry_over",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1792310400000,
+      "tag": "0033_cricket_rtm",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1792396800000,
+      "tag": "0034_cricket_auction_2",
+      "breakpoints": true
     }
   ]
 }

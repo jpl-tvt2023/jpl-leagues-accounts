@@ -12,7 +12,7 @@
  * surfaces just means consuming the hook, no per-component branching.
  */
 
-import { CONTINENTAL_FORMAT, CRICKET_AUCTION_FORMAT, FPL_CLASSIC_FORMAT } from "./sports/registry";
+import { CONTINENTAL_FORMAT, CRICKET_SIMPLE_FORMAT, FPL_CLASSIC_FORMAT, isCricketFormat } from "./sports/registry";
 
 /**
  * Canonical stored format values. They are defined in `./formats/registry` and re-exported here
@@ -126,6 +126,9 @@ const CRICKET_AUCTION_PALETTE: FormatPalette = {
   pageBg: "bg-gradient-to-b from-slate-900 via-green-900/40 to-slate-900",
 };
 
+// The same pitch green: Simple and Classic are one sport and one engine; only the badge differs.
+const CRICKET_SIMPLE_PALETTE: FormatPalette = { ...CRICKET_AUCTION_PALETTE, label: "SCA" };
+
 const DEFAULT_PALETTE: FormatPalette = TVT_32_PALETTE;
 
 /**
@@ -136,7 +139,8 @@ export function getFormatPalette(format: string | null | undefined, teamSize: nu
   if (format === "auction") return AUCTION_PALETTE;
   if (format === CONTINENTAL_FORMAT) return TC_PALETTE;
   if (format === FPL_CLASSIC_FORMAT) return FPL_CLASSIC_PALETTE;
-  if (format === CRICKET_AUCTION_FORMAT) return CRICKET_AUCTION_PALETTE;
+  if (format === CRICKET_SIMPLE_FORMAT) return CRICKET_SIMPLE_PALETTE;
+  if (isCricketFormat(format)) return CRICKET_AUCTION_PALETTE;
   if (format === "tvt") {
     if (teamSize === 8) return TVT_8_PALETTE;
     if (teamSize === 16) return TVT_16_PALETTE;
