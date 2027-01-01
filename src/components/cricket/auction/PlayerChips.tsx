@@ -14,3 +14,15 @@ export function PlayerChips({ role, teamCode, overseas }: { role?: string | null
     </>
   );
 }
+
+/** A player whose Right to Match a team holds (it released him last season). */
+export function RtmChip({ holderName, mine }: { holderName: string; mine: boolean }) {
+  return (
+    <span
+      title={`${mine ? "You hold" : `${holderName} holds`} his Right to Match: if another team wins him, ${mine ? "you" : "they"} can match the price`}
+      className="whitespace-nowrap rounded border border-amber-400/40 bg-amber-400/15 px-1 py-0.5 text-[9px] font-bold text-amber-200"
+    >
+      {mine ? "Your RTM" : `RTM · ${holderName}`}
+    </span>
+  );
+}

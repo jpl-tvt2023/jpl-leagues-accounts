@@ -31,6 +31,7 @@ export function cricketSoldMoment(
       winnerName: outcome.kind === "franchise" ? ctx.ownNameOf(outcome.teamId) : ctx.nameOf(outcome.teamId),
       winnerIsMe: outcome.teamId === ctx.myTeamId,
       price: ctx.money(outcome.price),
+      ...(outcome.viaRtm ? { tag: "Right to Match" } : {}),
     };
   }
   return {

@@ -33,6 +33,8 @@ test("alerts: outbid fires when you led this lot and no longer do — not on a n
 
 test("alerts: tab titles, flashing, and when an alert stops applying", () => {
   assert.equal(alertTitle("turn"), "(!) Your turn to nominate");
+  // A cricket Right to Match decision is a turn of its own.
+  assert.equal(alertTitle("turn", "Virat Kohli", "Your Right to Match decision"), "(!) Your Right to Match decision");
   assert.equal(alertTitle("outbid", "Virat Kohli"), "(!) Outbid on Virat Kohli");
   assert.equal(alertTitle("outbid"), "(!) Outbid");
   assert.equal(titleFrame("Room", "(!) Outbid", 0), "(!) Outbid");

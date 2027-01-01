@@ -77,7 +77,20 @@ export default function CricketAuctionRoomPage() {
   const pauseLeft = cur && !lot ? secondsUntil(cur.intermissionUntil, clock) : 0;
   const nominationLeft = cur && !lot ? secondsUntil(cur.nominationDeadline, clock) : 0;
   const myTurn = !!me && cur?.status === "active" && !lot && !cur.intermissionUntil && cur.nominatorTeamId === me.id && !!cur.nominationDeadline;
-  const alerts = useAuctionAlerts({ myTurn, lotKey: lot?.id ?? null, leaderIsMe: !!me && lot?.currentHighBidderId === me.id, lotName: lot?.name ?? null }, { enabled: !!myTeamId });
+  // A Right to Match decision waiting on you is a turn too: the holder's at the offer and the
+  // rematch, the highest bidder's at the final raise.
+  const rtmPhase = lot?.rtm?.phase ?? null;
+  const myRtmMove = !!me && cur?.status === "active" && !!rtmPhase && (rtmPhase === "raise" ? lot!.currentHighBidderId : lot!.rtm!.holderTeamId) === me.id;
+  const alerts = useAuctionAlerts(
+    {
+      myTurn: myTurn || myRtmMove,
+      lotKey: lot?.id ?? null,
+      leaderIsMe: !!me && lot?.currentHighBidderId === me.id,
+      lotName: lot?.name ?? null,
+      turnTitle: myRtmMove ? (rtmPhase === "raise" ? "Your final raise" : "Your Right to Match decision") : null,
+    },
+    { enabled: !!myTeamId },
+  );
 
   // Nomination: pick any time, nominate on your turn.
   const [picked, setPicked] = useState<NomineePick>(null);
@@ -141,6 +154,11 @@ export default function CricketAuctionRoomPage() {
     !!state && !!cur && cur.status === "active" && !lot && !cur.intermissionUntil && !cur.nominationDeadline &&
     (cur.type === "franchise" ? state.teams.every((t) => t.franchiseId !== null) : state.teams.every((t) => t.squadSize >= t.cap));
   const showTabs = !!me && !!view && cur?.status !== "completed";
+  const rtmHolders = new Map((state?.rtmRights ?? []).map((r) => [r.playerId, r.teamId]));
+  const rtmHolderOf = (playerId: number) => {
+    const teamId = rtmHolders.get(playerId);
+    return teamId ? { name: nameOf(teamId), mine: teamId === myTeamId } : null;
+  };
 
   return (
     <CricketShell currentPage="auction" title={cur ? undefined : "Auction"} loading={!state} error={error} maxWidth="7xl" hideBottomNav>
@@ -188,6 +206,11 @@ export default function CricketAuctionRoomPage() {
                   <span>Bid timer: {cur.bidTimerSeconds}s</span>
                   <span>Nomination timeout: {cur.nominationTimeoutSeconds}s</span>
                   <span>Between lots: {cur.intermissionSeconds}s</span>
+                  {cur.rtm && (
+                    <span>
+                      Right to Match: {cur.rtm.cards} card{cur.rtm.cards === 1 ? "" : "s"} each{cur.rtm.finalRaise ? ", with a final raise" : ""}
+                    </span>
+                  )}
                   <span>{state.teams.length} teams</span>
                 </div>
               </div>
@@ -254,7 +277,7 @@ export default function CricketAuctionRoomPage() {
                   items={cur.type === "franchise" ? [{ id: "nominate" as const, label: "Nominate" }] : [{ id: "wishlist" as const, label: "Wishlist" }, { id: "nominate" as const, label: "Nominate" }]}
                 />
                 {cur.type === "player" && tab === "wishlist" ? (
-                  <WishlistTab view={view!} wishlist={wishlist} />
+                  <WishlistTab view={view!} wishlist={wishlist} rtmHolderOf={rtmHolderOf} />
                 ) : (
                   <NominatePicker
                     theme={theme}
@@ -288,7 +311,7 @@ export default function CricketAuctionRoomPage() {
   );
 }
 
-/** Your purse, squad and how much you may bid; redeem a penalty slot. */
+/** Your purse, squad, how much you may bid and RTM cards left; redeem a penalty slot. */
 function MyStrip({ state, slug, redeemPrice, refresh }: { state: RoomState; slug: string; redeemPrice: number | null; refresh: () => void }) {
   const me = state.teams.find((t) => t.id === state.myTeamId)!;
   const [busy, setBusy] = useState(false);
@@ -323,6 +346,15 @@ function MyStrip({ state, slug, redeemPrice, refresh }: { state: RoomState; slug
         <span>
           You can bid up to <span className="font-mono font-semibold text-white">{formatLakhs(me.maxBid)}</span>
         </span>
+        {state.current?.rtm && (
+          <span title="Right to Match cards: match the winning bid for a player you released last season">
+            RTM cards{" "}
+            <span className="font-semibold text-amber-200">
+              {me.rtmCardsLeft} of {state.current.rtm.cards}
+            </span>{" "}
+            left
+          </span>
+        )}
       </div>
       {me.penaltySlots > 0 && (
         <div className="flex items-center gap-2">

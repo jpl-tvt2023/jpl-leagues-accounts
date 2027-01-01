@@ -5,11 +5,34 @@ import Link from "next/link";
 import { formatLakhs } from "@/lib/format/currency";
 import { formatIst } from "@/lib/sports/cricket/sheets/ist";
 import type { AuctionSnapshot } from "@/lib/sports/cricket/auction/snapshot";
+import { RTM_DEFAULTS } from "@/lib/sports/cricket/auction/session-options";
 import { sessionLabel } from "@/components/cricket/view-helpers";
+import { SessionSettingsForm, type SessionSettingsValues } from "./SessionSettingsForm";
 
 type AdminState = AuctionSnapshot & {
   short: Array<{ teamId: string; name: string; needed: number }>;
+  /** For new sessions: players with a Right to Match (RTM needs one), and the league's timers. */
+  setup: { rtmRights: number; bidTimerSeconds: number; nominationTimeoutSeconds: number };
 };
+
+type AdminSession = AdminState["sessions"][number];
+
+/** A session's settings in one line: its timers and, with RTM, the cards and clocks. */
+function settingsLine(s: AdminSession): string {
+  const timers = `Bid ${s.bidTimerSeconds}s · Nomination ${s.nominationTimeoutSeconds}s · Between lots ${s.intermissionSeconds}s`;
+  if (!s.rtm) return timers;
+  const raise = s.rtm.finalRaise ? `final raise ${s.rtm.raiseSeconds}s` : "no final raise";
+  return `${timers} · RTM ${s.rtm.cards} card${s.rtm.cards === 1 ? "" : "s"} each (decide ${s.rtm.seconds}s, ${raise}, a card is used ${s.rtm.cardUse === "match" ? "on a Match" : "when the team gets the player"})`;
+}
+
+function valuesOf(s: AdminSession): SessionSettingsValues {
+  return {
+    bidTimerSeconds: s.bidTimerSeconds,
+    nominationTimeoutSeconds: s.nominationTimeoutSeconds,
+    intermissionSeconds: s.intermissionSeconds,
+    ...(s.rtm ? { rtmCards: s.rtm.cards, rtmFinalRaise: s.rtm.finalRaise, rtmSeconds: s.rtm.seconds, rtmRaiseSeconds: s.rtm.raiseSeconds, rtmCardUse: s.rtm.cardUse } : RTM_DEFAULTS),
+  };
+}
 
 const btn = "rounded-lg border border-white/15 px-3 py-1.5 text-sm text-gray-200 hover:bg-white/10 disabled:opacity-40";
 const primary = "rounded-lg bg-green-500 px-3 py-1.5 text-sm font-semibold text-slate-900 hover:bg-green-400 disabled:opacity-40";
@@ -110,10 +133,11 @@ function NominationOrder({
 }
 
 /**
- * The console's Auction tab: set up and start sessions (and, before the start, their nomination
- * order), a summary of what's live, and starting over. Running the auction — the live lot, turn
- * corrections, nominating for a team, undoing or moving sales — happens in the host room
- * (/admin/[leagueId]/cricket/auction).
+ * The console's Auction tab: set up and start sessions — their timers and, in a league with
+ * released players, the Right to Match (SessionSettingsForm, at creation and until the start), and
+ * their nomination order — a summary of what's live, and starting over. Running the auction — the
+ * live lot, turn corrections, nominating for a team, RTM decisions for a team, undoing or moving
+ * sales — happens in the host room (/admin/[leagueId]/cricket/auction).
  */
 export function CricketAuctionAdmin({
   leagueId,
@@ -133,6 +157,8 @@ export function CricketAuctionAdmin({
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
   const [scheduleAt, setScheduleAt] = useState("");
+  /** The settings form open now: for a new session of a type, or for editing a pending one. */
+  const [form, setForm] = useState<{ create: "franchise" | "player" } | { edit: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -183,6 +209,14 @@ export function CricketAuctionAdmin({
   const hasPlayer = state.sessions.some((s) => s.type === "player");
   const started = state.sessions.some((s) => s.status !== "pending");
   const label = (type: "franchise" | "player") => sessionLabel(type, franchiseEnabled);
+  // RTM is for the player auction, in a league with released players (or to turn it off again).
+  const rtmFields = (type: "franchise" | "player", s?: AdminSession) => type === "player" && (state.setup.rtmRights > 0 || !!s?.rtm);
+  const newValues: SessionSettingsValues = {
+    bidTimerSeconds: state.setup.bidTimerSeconds,
+    nominationTimeoutSeconds: state.setup.nominationTimeoutSeconds,
+    intermissionSeconds: 5,
+    ...RTM_DEFAULTS,
+  };
 
   return (
     <div className="space-y-4">
@@ -215,6 +249,9 @@ export function CricketAuctionAdmin({
                       <button type="button" disabled={busy} className={primary} onClick={() => act({ action: "start", sessionId: s.id }, `Start the ${label(s.type).toLowerCase()} now?`)}>
                         Start
                       </button>
+                      <button type="button" disabled={busy} className={btn} onClick={() => setForm({ edit: s.id })}>
+                        Edit settings
+                      </button>
                       <button type="button" disabled={busy || !scheduleAt} className={btn} onClick={() => act({ action: "schedule", sessionId: s.id, scheduledAt: new Date(scheduleAt).toISOString() })}>
                         Set time
                       </button>
@@ -245,6 +282,23 @@ export function CricketAuctionAdmin({
                   )}
                 </span>
               </div>
+              <p className="mt-1 text-xs text-gray-500">{settingsLine(s)}</p>
+              {s.status === "pending" && form && "edit" in form && form.edit === s.id && (
+                <SessionSettingsForm
+                  key={s.id}
+                  title={`${label(s.type)} settings`}
+                  initial={valuesOf(s)}
+                  rtm={rtmFields(s.type, s)}
+                  busy={busy}
+                  submitLabel="Save settings"
+                  onCancel={() => setForm(null)}
+                  onSubmit={async (values) => {
+                    const ok = await act({ action: "update", sessionId: s.id, ...values });
+                    if (ok) setForm(null);
+                    return ok;
+                  }}
+                />
+              )}
               {s.status === "pending" && <NominationOrder session={s} teams={state.teams} busy={busy} onSave={(teamIds) => act({ action: "set-order", sessionId: s.id, teamIds })} />}
             </li>
           ))}
@@ -255,16 +309,32 @@ export function CricketAuctionAdmin({
             <input type="datetime-local" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} className="mt-1 block rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-sm text-white" />
           </label>
           {franchiseEnabled && !hasFranchise && (
-            <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "create", type: "franchise", scheduledAt: scheduleAt ? new Date(scheduleAt).toISOString() : null })}>
+            <button type="button" disabled={busy} className={btn} onClick={() => setForm({ create: "franchise" })}>
               + Franchise auction
             </button>
           )}
           {!hasPlayer && (
-            <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "create", type: "player", scheduledAt: scheduleAt ? new Date(scheduleAt).toISOString() : null })}>
+            <button type="button" disabled={busy} className={btn} onClick={() => setForm({ create: "player" })}>
               + {label("player")}
             </button>
           )}
         </div>
+        {form && "create" in form && (
+          <SessionSettingsForm
+            key={`new-${form.create}`}
+            title={`New ${label(form.create).toLowerCase()}`}
+            initial={newValues}
+            rtm={rtmFields(form.create)}
+            busy={busy}
+            submitLabel={`Create ${label(form.create).toLowerCase()}`}
+            onCancel={() => setForm(null)}
+            onSubmit={async (values) => {
+              const ok = await act({ action: "create", type: form.create, scheduledAt: scheduleAt ? new Date(scheduleAt).toISOString() : null, ...values });
+              if (ok) setForm(null);
+              return ok;
+            }}
+          />
+        )}
       </section>
 
       {cur && (cur.status === "active" || cur.status === "paused") && (

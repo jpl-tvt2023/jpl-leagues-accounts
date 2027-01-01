@@ -6,10 +6,11 @@ import { CricketShell } from "../_components/CricketShell";
 import { useCricketLeague } from "../_components/useCricketLeague";
 
 /**
- * The league's FAQs: franchise answers only where the league has a franchise auction, and the
- * retained-players answer only in a league carried on from a previous season.
+ * The league's FAQs: franchise answers only where the league has a franchise auction, the
+ * retained-players answer only in a league carried on from a previous season, and the Right to
+ * Match answer only when its auction gives RTM cards.
  */
-function faqs(franchises: boolean, carried: boolean): Array<{ q: string; a: string }> {
+function faqs(franchises: boolean, carried: boolean, rtm: boolean): Array<{ q: string; a: string }> {
   return [
     {
       q: "How do I build my squad?",
@@ -20,6 +21,14 @@ function faqs(franchises: boolean, carried: boolean): Array<{ q: string; a: stri
           {
             q: "What are retained players?",
             a: "This league carried on from a previous season. The players your team kept are already in your squad and count towards its size; the auction is for everyone else — players nobody kept. You start with the purse you had left plus the top-up shown in the rules.",
+          },
+        ]
+      : []),
+    ...(rtm
+      ? [
+          {
+            q: "What is the Right to Match (RTM)?",
+            a: "If your team released a player last season, you can win him back: when bidding on him ends with another team on top, you may use an RTM card to match that bid. The room shows who holds each player's right, and Match and Let go buttons when it's your decision. The rules page has the details — how many cards you have, the final raise, and how long each decision may take.",
           },
         ]
       : []),
@@ -54,7 +63,7 @@ export default function CricketHelpPage() {
   const { league } = useLeague();
   const { data } = useCricketLeague(league.slug);
   const [open, setOpen] = useState<number | null>(0);
-  const FAQS = faqs(data?.config.franchiseAuctionEnabled ?? false, !!data?.config.carriedOverAt);
+  const FAQS = faqs(data?.config.franchiseAuctionEnabled ?? false, !!data?.config.carriedOverAt, !!data?.auctionSessions.some((s) => s.type === "player" && s.rtm));
   return (
     <CricketShell currentPage="help" title="Help">
       <div className="space-y-2">

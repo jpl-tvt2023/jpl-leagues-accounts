@@ -1,7 +1,8 @@
 /**
  * GET  /api/admin/[leagueId]/cricket/auction — the room snapshot plus admin extras (turn events,
  *      squads still short of the minimum), the league's slug and name, and `setup` for new sessions:
- *      { rtmRights } (how many players carry a Right to Match — RTM needs at least one).
+ *      { rtmRights (how many players carry a Right to Match — RTM needs at least one),
+ *        bidTimerSeconds, nominationTimeoutSeconds (the league's defaults) }.
  *      ?extras=1 — only { league, sessionId, events, short }: no snapshot, no clock tick (the host
  *      room polls this; its live state comes from the room's stream).
  * POST /api/admin/[leagueId]/cricket/auction — { action, … }:
@@ -83,7 +84,8 @@ export async function GET(request: NextRequest) {
       shortSquads(leagueId),
       rtmRightsCount(info.league.id),
     ]);
-    return NextResponse.json({ ...snap, league, events, short, setup: { rtmRights } }, { headers: { "Cache-Control": "no-store" } });
+    const setup = { rtmRights, bidTimerSeconds: info.config.bidTimerSeconds, nominationTimeoutSeconds: info.config.nominationTimeoutSeconds };
+    return NextResponse.json({ ...snap, league, events, short, setup }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return errorResponse(err, "cricket admin auction GET");
   }

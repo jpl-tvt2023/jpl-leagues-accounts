@@ -7,7 +7,7 @@ import { ROLES } from "@/lib/sports/cricket/squad-rules";
 import type { LeagueView } from "@/lib/sports/cricket/league";
 import type { RoomState } from "./useAuctionFeed";
 import type { CricketWishlist } from "./useCricketWishlist";
-import { PlayerChips } from "./PlayerChips";
+import { PlayerChips, RtmChip } from "./PlayerChips";
 
 export type NomineePick = { kind: "player" | "franchise"; id: number; name: string } | null;
 
@@ -17,8 +17,9 @@ const LIST_CAP = 100;
 /**
  * Pick who to nominate — any time, so it's ready when your turn comes — then one Nominate button
  * that works on your turn (or, for the host, on the current nominator's behalf). Players: role pills,
- * an IPL-team filter and a search, best points first, with a wishlist star. Franchises: each
- * unowned one at its current opening price.
+ * an IPL-team filter and a search, best points first, with a wishlist star and, with RTM on, who
+ * holds each released player's Right to Match. Franchises: each unowned one at its current opening
+ * price.
  */
 export function NominatePicker({
   theme,
@@ -56,6 +57,8 @@ export function NominatePicker({
   const maxBid = mode === "team" ? (me?.maxBid ?? 0) : Infinity;
   const onBlock = cur?.lot?.playerId ?? null;
   const code = useMemo(() => new Map(view.realTeams.map((t) => [t.id, t.code])), [view.realTeams]);
+  const rtmHolder = useMemo(() => new Map(state.rtmRights.map((r) => [r.playerId, r.teamId])), [state.rtmRights]);
+  const holderName = (teamId: string) => state.teams.find((t) => t.id === teamId)?.displayName ?? "—";
 
   const available = useMemo(() => view.players.filter((p) => !p.ownerTeamId), [view.players]);
   const needle = q.trim().toLowerCase();
@@ -167,6 +170,7 @@ export function NominatePicker({
               >
                 <PlayerChips role={p.role} teamCode={code.get(p.teamId)} overseas={p.overseas} />
                 <span className="truncate text-white">{p.name}</span>
+                {rtmHolder.has(p.id) && <RtmChip holderName={holderName(rtmHolder.get(p.id)!)} mine={mode === "team" && rtmHolder.get(p.id) === state.myTeamId} />}
                 {onBlock === p.id && <span className={`text-[10px] font-semibold ${theme.accentText}`}>On block</span>}
                 <span className="ml-auto whitespace-nowrap font-mono text-gray-400">{formatLakhs(p.basePrice)}</span>
               </button>

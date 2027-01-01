@@ -165,10 +165,25 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
   - *Cards* are counted from sold lots, never stored (`rtmCardsUsed`): with `win`, the players a team
     got through RTM; with `match`, every sold lot where it said Match. Undoing or moving a sale
     therefore gives the card back (a move is a plain sale: `won_via = 'bid'`, `rtm_matched = 0`).
-  - *The room* gets `current.rtm` (the settings), each team's `rtmCardsLeft`, `rtmRights` (who holds
-    each player's right), the open lot's `rtm` (holder, its cards left, phase, whether it can match,
-    the smallest raise), `viaRtm` on sales and the SOLD moment, and the moves in the lot's history
-    and the feed ("used the Right to Match", "made the final raise", "(Right to Match)").
+  - *The snapshot* gets `current.rtm` (the settings), each team's `rtmCardsLeft`, `rtmRights` (who
+    holds each player's right), the open lot's `rtm` (holder, its cards left, phase, whether it can
+    match, the smallest raise), `viaRtm` on sales and the SOLD moment, and the moves in the lot's
+    history and the feed ("used the Right to Match", "made the final raise", "(Right to Match)").
+  - *In the rooms* (`RtmPanel` in the lot card): while bidding, a line says who holds the player's
+    right (to the holder: "You hold his Right to Match"). Once bidding ends the panel takes the bid
+    buttons' place, with the lot's timer on the phase's clock: the holder gets **Match ₹P** (saying
+    when the card is used) and **Let go**; at the final raise the highest bidder gets quick raises
+    from the next step, a custom amount up to its max, and **Don't raise**; everyone else sees whose
+    decision it waits on. A decision waiting on you raises the room's alert ("Your Right to Match
+    decision", "Your final raise"). The Nominate list and the Wishlist mark released players ("RTM ·
+    team", "Your RTM"), your strip and the order table show cards left, and the SOLD moment carries
+    a "Right to Match" pill. In the host room the same panel has the buttons for whichever team the
+    lot waits on, and the settings line shows the RTM settings.
+  - *Console.* The Auction tab's **+ Auction** opens `SessionSettingsForm`: the timers and, in a
+    player auction of a league with released players, the RTM fields. **Edit settings** on a session
+    that hasn't started opens it again (`update`). Each session lists its settings in one line.
+  - *Rules and help.* The rules page has a Right to Match section, and the help page an RTM answer,
+    when the player auction gives cards.
   - A team can't redeem a penalty slot while it leads the open lot or holds its player's right: the
     money is promised.
 - **No franchises.** In a league without a franchise auction (every Simple league) the session is
@@ -203,7 +218,7 @@ Laid out like the FPL auction console, with its sections in its order (`admin/[l
 | Backup | Download a backup, take one now, restore from a file or a saved snapshot | `CricketBackupTab`, `backup.ts`, `api/admin/[slug]/cricket/{backup,backups,backups/[id],restore}` |
 | Scoring | Tournament data status (fixtures, playoffs, scored), link to the data, standings | — |
 | Carry-over | **Simple leagues only.** Bring in teams, purses left and retained players from a league already running; top-up; reserved teams (see below) | `CricketCarryOverTab`, `GET/POST api/admin/[slug]/cricket/carry-over`, `carry-over.ts` |
-| Auction | Sessions, the nomination order (before the start), the live lot, corrections | `CricketAuctionAdmin` |
+| Auction | Sessions with their settings (timers; RTM in a league with released players) at creation and until the start, the nomination order (before the start), the live lot, corrections | `CricketAuctionAdmin`, `SessionSettingsForm` |
 | Finance | Per team: opening purse, retained players (not charged), players bought, franchise, penalty redemptions, spent, purse left — flagged if they don't add up to the opening purse | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
 | Settings | League settings, Mark complete / Reopen (a carried league shows a note in place of the purse) | `CricketSettingsForm` |
 | Feedback | League feedback (shared with FPL) | `../FeedbackTab` |

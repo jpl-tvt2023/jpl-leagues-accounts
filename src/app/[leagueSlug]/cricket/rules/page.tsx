@@ -25,12 +25,17 @@ export default function CricketRulesPage() {
   const { data, error } = useCricketLeague(league.slug);
   const c = data?.config;
   const r = c?.squadRules;
+  // The player auction's Right to Match, when it gives cards (a league carried on from last season).
+  const rtm = data?.auctionSessions.find((x) => x.type === "player" && x.rtm)?.rtm ?? null;
+  // Sections are lettered in order, skipping the ones this league doesn't have.
+  const order = ["league", "money", ...(c?.franchiseAuctionEnabled ? ["franchise"] : []), "auction", ...(rtm ? ["rtm"] : []), "squad", "scoring"];
+  const n = (key: string) => String.fromCharCode(65 + order.indexOf(key));
 
   return (
     <CricketShell currentPage="rules" title="Rules" subtitle={data && `${formatCaps(league.format).label} · ${data.tournament.name}`} loading={!data} error={error}>
       {data && c && r && (
         <div className="space-y-4">
-          <Section n="A" title="The league">
+          <Section n={n("league")} title="The league">
             <p>
               Each manager builds a squad of real {data.tournament.name} players in a live auction. Every player in your squad
               scores their fantasy points from every match of the tournament; your total is the sum. The highest total at the
@@ -38,7 +43,7 @@ export default function CricketRulesPage() {
             </p>
           </Section>
 
-          <Section n="B" title="Money">
+          <Section n={n("money")} title="Money">
             <p>
               {c.carriedOverAt ? (
                 <>
@@ -60,7 +65,7 @@ export default function CricketRulesPage() {
           </Section>
 
           {c.franchiseAuctionEnabled && (
-            <Section n="C" title="Franchise auction">
+            <Section n={n("franchise")} title="Franchise auction">
               <p>Before the player auction, each manager buys one franchise. Each franchise has one owner.</p>
               <p>
                 Managers take turns to nominate a franchise, and the nominator opens the bidding. A franchise opens at its base
@@ -75,7 +80,7 @@ export default function CricketRulesPage() {
             </Section>
           )}
 
-          <Section n={c.franchiseAuctionEnabled ? "D" : "C"} title={c.franchiseAuctionEnabled ? "Player auction" : "The auction"}>
+          <Section n={n("auction")} title={c.franchiseAuctionEnabled ? "Player auction" : "The auction"}>
             <p>
               Managers take turns to nominate a player, who opens at their base price with the nominator as first bidder. Each bid
               resets a short timer; when it runs out, the highest bidder buys the player.
@@ -88,7 +93,36 @@ export default function CricketRulesPage() {
             </p>
           </Section>
 
-          <Section n={c.franchiseAuctionEnabled ? "E" : "D"} title="Squad">
+          {rtm && (
+            <Section n={n("rtm")} title="Right to Match (RTM)">
+              <p>
+                A team may win back a player it released last season. When bidding on him ends and another team has the top bid, the
+                team that released him can use an RTM card to <strong className="text-white">match</strong> that bid. Every team has{" "}
+                <strong className="text-white">
+                  {rtm.cards} RTM card{rtm.cards === 1 ? "" : "s"}
+                </strong>
+                ; a card is used {rtm.cardUse === "match" ? "as soon as the team says Match, even if the final raise then takes him away" : "only when the team gets the player"}.
+              </p>
+              <p>
+                {rtm.finalRaise ? (
+                  <>
+                    After a Match, the highest bidder gets <strong className="text-white">one final raise</strong>. If the team can pay
+                    it, it may match again and buy him at the raise; if it can&apos;t or doesn&apos;t, the raiser buys him. With no raise,
+                    the team buys him at the price it matched.
+                  </>
+                ) : (
+                  <>A Match buys him at once, at the winning bid.</>
+                )}
+              </p>
+              <p>
+                The team has {rtm.seconds} seconds to decide{rtm.finalRaise && `, and again after a final raise; the highest bidder has ${rtm.raiseSeconds} seconds for the raise`}. If time
+                runs out the team lets him go{rtm.finalRaise && ", and a raise not made means the team gets him"}. There&apos;s no RTM when the
+                team already has the top bid, has no card left, or couldn&apos;t pay and still complete its squad.
+              </p>
+            </Section>
+          )}
+
+          <Section n={n("squad")} title="Squad">
             <p>
               Squads have <strong className="text-white">{r.minSize === r.maxSize ? r.minSize : `${r.minSize} to ${r.maxSize}`}</strong> players:
             </p>
@@ -109,7 +143,7 @@ export default function CricketRulesPage() {
             </ul>
           </Section>
 
-          <Section n={c.franchiseAuctionEnabled ? "F" : "E"} title="Scoring and the table">
+          <Section n={n("scoring")} title="Scoring and the table">
             <p>
               Points come from each match&apos;s official fantasy scores, uploaded after the match. The table updates as soon as a
               match is uploaded. Abandoned matches don&apos;t count.

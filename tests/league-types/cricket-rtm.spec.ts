@@ -9,13 +9,14 @@
  * raises refused; no offer when the holder has no card, leads, or can't pay; each phase's clock
  * running out; undo and move giving the card back; the host deciding for a team; two decisions at
  * once; no redeeming while the money is promised; cards counted on a Match; the final raise off;
- * and finance adding up.
+ * finance adding up; and, in the browser, the console's settings form and the room's Match and
+ * "Don't raise" buttons.
  *
  * Run with: npm run test:e2e -- tests/league-types/cricket-rtm.spec.ts
  */
 
 import { randomUUID } from "node:crypto";
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { and, eq, sql } from "drizzle-orm";
 import {
   apiSignInSuperadmin,
@@ -27,6 +28,8 @@ import {
   ensureTeamPerson,
   seedMiniTournament,
   testDb,
+  uiSignInSuperadmin,
+  uiSignInTeam,
   uniqueSlug,
   waitForCricketAuction,
   type CricketAuctionSnapshot,
@@ -34,6 +37,7 @@ import {
 } from "../harness";
 import { cricketAuctionLots, cricketAuctionTurnEvents, cricketPlayers, cricketTeamPenalties, cricketTeamState } from "../../src/lib/db/schema-cricket";
 import { nextMinBid } from "../../src/lib/sports/cricket/auction/rules";
+import { formatLakhs } from "../../src/lib/format/currency";
 
 type Row = Record<string, string | number>;
 
@@ -209,7 +213,7 @@ test.describe.serial("cricket: RTM (Right to Match)", () => {
     expect(s.rtmRights).toHaveLength(7);
     expect(s.rtmRights).toContainEqual({ playerId: playerId.get("MI2"), teamId: main.teamId[A] });
     const admin = await (await request.get(`/api/admin/${slug}/cricket/auction`)).json();
-    expect(admin.setup).toEqual({ rtmRights: 7 });
+    expect(admin.setup).toEqual({ rtmRights: 7, bidTimerSeconds: 20, nominationTimeoutSeconds: 60 });
 
     // The team routes the lots below race their clocks through, compiled now.
     expect((await decide(request, main, A, "none", "maybe")).status).toBe(400);
@@ -422,6 +426,67 @@ test.describe.serial("cricket: RTM (Right to Match)", () => {
     expect(await lotRow(lotId)).toMatchObject({ teamId: lg.teamId[C], wonVia: "bid", rtmTeamId: null });
     expect((await turnEvents(lg, "rtm-not-offered")).map((e) => e.reason)).toEqual(["no-cards"]);
     await expectFinanceAddsUp(request, lg);
+  });
+
+  test("browser: the console sets RTM up and edits it; in the room the holder clicks Match and the bidder doesn't raise", async ({ page, browser, request }) => {
+    const lg = await carriedOver(request, [800, 800, 800, 800], [{ team: "Alpha XI", player_name: "MI Player 2" }]);
+    const slug = lg.league.slug;
+
+    // The console: a new auction with RTM (the league has released players), then an edit.
+    await uiSignInSuperadmin(page);
+    await page.goto(`/admin/${slug}/cricket`);
+    await page.getByRole("button", { name: "Auction", exact: true }).click();
+    await page.getByRole("button", { name: "+ Auction", exact: true }).click();
+    let form = page.getByRole("form", { name: "New auction" });
+    await form.getByLabel("Bid timer (seconds)").fill("10");
+    await form.getByLabel("Between lots (seconds)").fill("8");
+    await form.getByLabel("RTM cards per team").fill("2");
+    await form.getByLabel("RTM decision time (seconds)").fill("30");
+    await form.getByLabel("Final-raise time (seconds)").fill("30");
+    await form.getByRole("button", { name: "Create auction" }).click();
+    await expect(page.getByText("RTM 2 cards each (decide 30s, final raise 30s, a card is used when the team gets the player)", { exact: false })).toBeVisible();
+    await page.getByRole("button", { name: "Edit settings" }).click();
+    form = page.getByRole("form", { name: "Auction settings" });
+    await form.getByLabel("RTM cards per team").fill("1");
+    await form.getByLabel("A card is used").selectOption("match");
+    await form.getByRole("button", { name: "Save settings" }).click();
+    await expect(page.getByText("RTM 1 card each (decide 30s, final raise 30s, a card is used on a Match)", { exact: false })).toBeVisible();
+    const pending = (await state(request, lg)).current!;
+    expect(pending).toMatchObject({ bidTimerSeconds: 10, intermissionSeconds: 8, rtm: { cards: 1, finalRaise: true, seconds: 30, raiseSeconds: 30, cardUse: "match" } });
+    lg.sessionId = pending.sessionId;
+    expect((await cricketAuctionAdmin(request, slug, { action: "start", sessionId: lg.sessionId })).status).toBe(200);
+
+    // Alpha (the holder) and Bravo (the bidder) each in a browser of their own, in the room.
+    const holderCtx = await browser.newContext({ baseURL });
+    const bidderCtx = await browser.newContext({ baseURL });
+    const holder = await holderCtx.newPage();
+    const bidder = await bidderCtx.newPage();
+    for (const [p, index] of [[holder, A], [bidder, B]] as const) {
+      await uiSignInTeam(p, slug, index);
+      await p.goto(`/${slug}/cricket/auction`);
+      await expect(p.getByRole("heading", { name: "Auction", exact: true })).toBeVisible({ timeout: 60_000 });
+    }
+    const box = (p: Page) => p.getByRole("group", { name: "Right to Match" });
+
+    const lotId = await openLot(request, lg, "MI2", { bidder: B, holder: A });
+    await expect(holder.getByText(/You hold his Right to Match/)).toBeVisible({ timeout: 15_000 });
+    const s = await waitForPhase(request, lg, "offer");
+    const price = formatLakhs(s.current!.lot!.currentHighBid);
+    await expect(box(bidder)).toContainText("Waiting for Alpha XI's Right to Match decision", { timeout: 15_000 });
+    await box(holder).getByRole("button", { name: `Match ${price}` }).click();
+    await expect(box(holder)).toContainText("Waiting for Bravo XI's final raise", { timeout: 15_000 });
+    await box(bidder).getByRole("button", { name: /Don't raise/ }).click();
+
+    // Sold to the holder through RTM: the pause says so in both rooms.
+    for (const p of [holder, bidder]) {
+      const sold = p.getByRole("status").filter({ hasText: "SOLD" });
+      await expect(sold).toBeVisible({ timeout: 15_000 });
+      await expect(sold).toContainText("Alpha XI");
+      await expect(sold).toContainText("Right to Match");
+    }
+    expect(await lotRow(lotId)).toMatchObject({ teamId: lg.teamId[A], wonVia: "rtm", rtmMatched: true });
+    await holderCtx.close();
+    await bidderCtx.close();
   });
 
   test("team: with the final raise off, Match buys him at once", async ({ request }) => {

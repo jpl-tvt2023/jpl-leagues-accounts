@@ -9,13 +9,16 @@ import type { LeagueView } from "@/lib/sports/cricket/league";
 import type { RoomState } from "./useAuctionFeed";
 import type { CricketWishlist } from "./useCricketWishlist";
 import { PlayerChips } from "./PlayerChips";
+import { RtmPanel, type RtmDecideFn } from "./RtmPanel";
 
 const secondsUntil = (iso: string, at: number) => Math.max(0, Math.ceil((new Date(iso).getTime() - at) / 1000));
 
 /**
  * The open lot. For a manager: quick bids on the ladder (next bid, +1 step, +3 steps), a custom
  * amount checked against what they may bid, the shortlist star, and an "outbid" banner. For the
- * host (`readOnly`) the same card without controls.
+ * host (`readOnly`) the same card without bid controls. With RTM on, who holds the player's Right
+ * to Match; once bidding ends, the RTM decisions take the bid controls' place, on the phase's own
+ * clock (the host decides for a team through `hostRtm`).
  */
 export function LotPanel({
   theme,
@@ -29,6 +32,7 @@ export function LotPanel({
   outbid,
   wishlist,
   ringSize,
+  hostRtm,
 }: {
   theme: RoomTheme;
   state: RoomState;
@@ -43,6 +47,8 @@ export function LotPanel({
   outbid?: boolean;
   wishlist?: CricketWishlist;
   ringSize?: number;
+  /** The host room's way to make an RTM decision for the team the lot waits on. */
+  hostRtm?: RtmDecideFn;
 }) {
   const cur = state.current!;
   const lot = cur.lot!;
@@ -55,6 +61,24 @@ export function LotPanel({
   const player = lot.playerId != null ? view?.players.find((p) => p.id === lot.playerId) : undefined;
   const franchise = lot.cricketTeamId != null ? state.franchises.find((f) => f.id === lot.cricketTeamId) : undefined;
   const code = (id: number) => view?.realTeams.find((t) => t.id === id)?.code;
+  const rtmPhase = lot.rtm?.phase ?? null;
+  const phaseSeconds = rtmPhase ? (rtmPhase === "raise" ? cur.rtm?.raiseSeconds : cur.rtm?.seconds) : undefined;
+
+  const decideAsTeam: RtmDecideFn = async (decision, amount) => {
+    try {
+      const res = await fetch("/api/cricket/auction/rtm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ league: slug, lotId: lot.id, decision, amount }),
+      });
+      const body = await res.json().catch(() => ({}));
+      return res.ok ? null : (body.error ?? "That didn't go through");
+    } catch {
+      return "Couldn't reach the server";
+    } finally {
+      refresh();
+    }
+  };
 
   const bid = async (amount: number) => {
     setBusy(true);
@@ -89,7 +113,9 @@ export function LotPanel({
           : null;
 
   let footer = null;
-  if (me && cur.status === "active") {
+  if (rtmPhase) {
+    footer = <RtmPanel theme={theme} state={state} nameOf={nameOf} decide={readOnly ? hostRtm : decideAsTeam} asHost={readOnly} />;
+  } else if (me && cur.status === "active") {
     if (mineHigh) {
       footer = (
         <div className="rounded-lg border border-white/20 bg-white/5 py-2 text-center text-xs font-semibold text-green-200">
@@ -147,10 +173,20 @@ export function LotPanel({
     }
   }
 
+  // While bidding, who holds the player's Right to Match, above the controls.
+  if (lot.rtm && !rtmPhase) {
+    footer = (
+      <>
+        <RtmPanel theme={theme} state={state} nameOf={nameOf} asHost={readOnly} />
+        {footer}
+      </>
+    );
+  }
+
   return (
     <LotStage
       theme={theme}
-      kicker={lot.kind === "franchise" ? "Franchise on the Block" : "On the Block"}
+      kicker={rtmPhase ? "Right to Match" : lot.kind === "franchise" ? "Franchise on the Block" : "On the Block"}
       lotNumber={lot.lotNumber}
       title={lot.name}
       identity={player ? <PlayerChips role={player.role} teamCode={code(player.teamId)} overseas={player.overseas} /> : franchise ? <PlayerChips teamCode={franchise.code} /> : undefined}
@@ -177,7 +213,7 @@ export function LotPanel({
       leader={nameOf(lot.currentHighBidderId)}
       leaderIsMe={mineHigh}
       seconds={seconds}
-      maxSeconds={cur.bidTimerSeconds}
+      maxSeconds={phaseSeconds ?? cur.bidTimerSeconds}
       ringSize={ringSize}
       banner={
         outbid && !mineHigh ? (

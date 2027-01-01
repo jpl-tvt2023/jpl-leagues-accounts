@@ -28,6 +28,7 @@ import { openingPurse } from "./league-settings";
 import { computeCricketStandings, type Standings } from "./scoring";
 import { cacheGet, cacheSet, leagueViewKey } from "./cache";
 import { playoffMatchesByTeam, playoffState, type PlayoffState } from "./match-counts";
+import { rtmOn, type RtmCardUse } from "./auction/rtm";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -164,8 +165,18 @@ export interface LeagueView extends CricketLeagueInfo {
   players: ViewPlayer[];
   fixtures: ViewFixture[];
   standings: Standings;
-  /** Auction sessions, oldest first. Session status changes bump the state version, so this stays fresh. */
-  auctionSessions: Array<{ id: string; type: "franchise" | "player"; status: "pending" | "active" | "paused" | "completed"; scheduledAt: string | null; completedAt: string | null }>;
+  /**
+   * Auction sessions, oldest first, with their RTM settings (null without RTM). Session changes bump
+   * the state version, so this stays fresh.
+   */
+  auctionSessions: Array<{
+    id: string;
+    type: "franchise" | "player";
+    status: "pending" | "active" | "paused" | "completed";
+    scheduledAt: string | null;
+    completedAt: string | null;
+    rtm?: { cards: number; finalRaise: boolean; seconds: number; raiseSeconds: number; cardUse: RtmCardUse } | null;
+  }>;
   builtAt: string;
 }
 
@@ -311,7 +322,14 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
     standings,
     auctionSessions: sessions
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-      .map((s) => ({ id: s.id, type: s.type, status: s.status, scheduledAt: s.scheduledAt?.toISOString() ?? null, completedAt: s.completedAt?.toISOString() ?? null })),
+      .map((s) => ({
+        id: s.id,
+        type: s.type,
+        status: s.status,
+        scheduledAt: s.scheduledAt?.toISOString() ?? null,
+        completedAt: s.completedAt?.toISOString() ?? null,
+        rtm: rtmOn(s) ? { cards: s.rtmCards, finalRaise: s.rtmFinalRaise, seconds: s.rtmSeconds, raiseSeconds: s.rtmRaiseSeconds, cardUse: s.rtmCardUse } : null,
+      })),
     builtAt: new Date().toISOString(),
   };
 }

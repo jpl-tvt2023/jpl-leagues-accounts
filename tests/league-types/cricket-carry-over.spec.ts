@@ -302,6 +302,11 @@ test.describe.serial("cricket: carry-over", () => {
     // Then the year-3 auction: the admin sets its nomination order on the Auction tab.
     await page.getByRole("button", { name: "Auction", exact: true }).click();
     await page.getByRole("button", { name: "+ Auction", exact: true }).click();
+    // A league with nobody released has no Right to Match settings, only the timers.
+    const settings = page.getByRole("form", { name: "New auction" });
+    await expect(settings.getByLabel("Bid timer (seconds)")).toHaveValue("20");
+    await expect(settings.getByText("Right to Match (RTM)")).toHaveCount(0);
+    await settings.getByRole("button", { name: "Create auction" }).click();
     await expect(page.getByText("Nomination order: drawn at random when you press Start.")).toBeVisible();
     await page.getByRole("button", { name: "Set the order" }).click();
     await expect(page.getByRole("list", { name: "Nomination order" }).getByRole("listitem")).toHaveText([/Alpha XI/, /Bravo XI/, /Charlie XI/, /Delta XI/]);

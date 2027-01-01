@@ -43,8 +43,9 @@ interface Extras {
 
 /**
  * The cricket auction's host room (league admins and the superadmin), like the FPL admin room: run
- * the session, watch the lot and every squad live, correct turns, nominate for a team, undo or move
- * sales. The live state comes from the room's own stream; turn events from a light admin poll.
+ * the session, watch the lot and every squad live, correct turns, nominate for a team, make a Right
+ * to Match decision for the team a lot waits on, undo or move sales. The live state comes from the
+ * room's own stream; turn events from a light admin poll.
  */
 export default function CricketHostRoomPage() {
   const { leagueId } = useParams<{ leagueId: string }>();
@@ -248,6 +249,12 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
         <span>Bid timer {cur.bidTimerSeconds}s</span>
         <span>Nomination {cur.nominationTimeoutSeconds}s</span>
         <span>Between lots {cur.intermissionSeconds}s</span>
+        {cur.rtm && (
+          <span>
+            RTM {cur.rtm.cards} card{cur.rtm.cards === 1 ? "" : "s"} each · decide {cur.rtm.seconds}s ·{" "}
+            {cur.rtm.finalRaise ? `final raise ${cur.rtm.raiseSeconds}s` : "no final raise"} · a card is used {cur.rtm.cardUse === "match" ? "on a Match" : "when the team gets him"}
+          </span>
+        )}
         {cur.type === "player" && extras.short.length > 0 && (
           <span className="text-amber-200">Short of a full squad: {extras.short.map((s) => `${s.name} (${s.needed})`).join(", ")}</span>
         )}
@@ -278,7 +285,19 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
           {running && (
             <div className="lg:col-span-3">
               {lot ? (
-                <LotPanel theme={theme} state={state} view={view} clock={clock} nameOf={nameOf} slug={slug} refresh={refresh} readOnly ringSize={96} />
+                <LotPanel
+                  theme={theme}
+                  state={state}
+                  view={view}
+                  clock={clock}
+                  nameOf={nameOf}
+                  slug={slug}
+                  refresh={refresh}
+                  readOnly
+                  ringSize={96}
+                  // The error, if any, shows at the top of the room.
+                  hostRtm={async (decision, amount) => ((await act({ action: "rtm", sessionId: cur.sessionId, lotId: lot.id, decision, amount })) ? null : "")}
+                />
               ) : cur.intermissionUntil ? (
                 <SoldMoment theme={theme} outcome={soldMoment} secondsLeft={secondsUntil(cur.intermissionUntil, clock)} maxSeconds={Math.max(1, cur.intermissionSeconds)} />
               ) : (
