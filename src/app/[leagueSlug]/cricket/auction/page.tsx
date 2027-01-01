@@ -16,6 +16,8 @@ import { CricketOrderTable } from "@/components/cricket/auction/CricketOrderTabl
 import { LotPanel } from "@/components/cricket/auction/LotPanel";
 import { NominatePicker, type NomineePick } from "@/components/cricket/auction/NominatePicker";
 import { PlayerChips } from "@/components/cricket/auction/PlayerChips";
+import { istWhen, ReleasedPlayers, ReleasePanel } from "@/components/cricket/auction/ReleasePanel";
+import { releaseSettingsLine } from "@/components/cricket/auction/release-view";
 import { WaitingCard } from "@/components/cricket/auction/WaitingCard";
 import { WishlistTab } from "@/components/cricket/auction/WishlistTab";
 import { cricketSoldMoment } from "@/components/cricket/auction/outcome-view";
@@ -58,8 +60,9 @@ export default function CricketAuctionRoomPage() {
   const myTeamId = state?.myTeamId ?? null;
   const me = state?.teams.find((t) => t.id === myTeamId) ?? null;
 
-  // The league view knows every player and squad; refresh it when something sells or the session changes.
-  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}` : null;
+  // The league view knows every player and squad; refresh it when something sells, the session
+  // changes, or Auction 2's releases are confirmed (they leave their squads).
+  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}:${cur?.releases?.confirmedAt ?? ""}` : null;
   useEffect(() => {
     if (saleKey) reloadView();
   }, [saleKey, reloadView]);
@@ -150,6 +153,7 @@ export default function CricketAuctionRoomPage() {
   const ownNameOf = (id: string | null | undefined) => (id ? (state?.teams.find((t) => t.id === id)?.name ?? "—") : "—");
   const feed = buildCricketFeed(feedPayload, lot, { nameOf, ownNameOf, money: formatLakhs });
   const franchiseDone = state?.sessions.some((s) => s.type === "franchise" && s.status === "completed") ?? false;
+  const mainSession = state?.sessions.find((s) => s.type === "player" && s.round === 1) ?? null;
   const done =
     !!state && !!cur && cur.status === "active" && !lot && !cur.intermissionUntil && !cur.nominationDeadline &&
     (cur.type === "franchise" ? state.teams.every((t) => t.franchiseId !== null) : state.teams.every((t) => t.squadSize >= t.cap));
@@ -211,10 +215,16 @@ export default function CricketAuctionRoomPage() {
                       Right to Match: {cur.rtm.cards} card{cur.rtm.cards === 1 ? "" : "s"} each{cur.rtm.finalRaise ? ", with a final raise" : ""}
                     </span>
                   )}
+                  {cur.releases && <span>{releaseSettingsLine(cur.releases, istWhen)}</span>}
                   <span>{state.teams.length} teams</span>
                 </div>
               </div>
-              {cur.type === "player" && franchiseDone && view && (
+              {cur.round === 2 && cur.releases && me && view && <ReleasePanel slug={slug} view={view} myTeamId={me.id} settings={cur.releases} now={clock} />}
+              {cur.round === 2 && view && <ReleasedPlayers view={view} nameOf={nameOf} />}
+              {cur.round === 2 && mainSession && view && (
+                <FinalResults theme={theme} title="Main auction results" teams={resultCards(view, { id: mainSession.id, type: "player", round: 1 }, myTeamId)} formatMoney={formatLakhs} />
+              )}
+              {cur.round === 1 && cur.type === "player" && franchiseDone && view && (
                 <FinalResults theme={theme} title="Franchise auction results" teams={resultCards(view, { id: "", type: "franchise" }, myTeamId)} formatMoney={formatLakhs} />
               )}
             </>

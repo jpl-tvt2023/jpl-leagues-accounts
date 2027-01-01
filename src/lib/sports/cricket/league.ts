@@ -20,6 +20,7 @@ import {
   cricketSquadPlayers,
   cricketFranchiseOwnership,
   cricketAuctionSessions,
+  cricketReleases,
   type CricketRole,
 } from "@/lib/db";
 import { isCricketFormat } from "@/lib/sports/registry";
@@ -181,14 +182,21 @@ export interface LeagueView extends CricketLeagueInfo {
     scheduledAt: string | null;
     completedAt: string | null;
     rtm?: { cards: number; finalRaise: boolean; seconds: number; raiseSeconds: number; cardUse: RtmCardUse } | null;
+    /** Auction 2's release settings (null for any other session). */
+    releases?: { maxReleases: number; refundPercent: number; closeAt: string | null; confirmedAt: string | null } | null;
   }>;
+  /**
+   * Auction 2's confirmed releases: who let each player go, what he had cost and what came back.
+   * Marks still pending are private to their team, so they're never here.
+   */
+  releases: Array<{ teamId: string; playerId: number; price: number; refund: number; retained: boolean }>;
   builtAt: string;
 }
 
 async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
   const leagueId = info.league.id;
   const tid = info.tournament.id;
-  const [teamRows, realTeams, players, fixtures, points, squads, franchises, sessions] = await Promise.all([
+  const [teamRows, realTeams, players, fixtures, points, squads, franchises, sessions, releases] = await Promise.all([
     db
       .select({
         id: teams.id,
@@ -211,6 +219,10 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
     db.select().from(cricketSquadPlayers).where(eq(cricketSquadPlayers.leagueId, leagueId)),
     db.select().from(cricketFranchiseOwnership).where(eq(cricketFranchiseOwnership.leagueId, leagueId)),
     db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, leagueId)),
+    db
+      .select({ teamId: cricketReleases.teamId, playerId: cricketReleases.playerId, price: cricketReleases.price, refund: cricketReleases.refund, acquiredVia: cricketReleases.acquiredVia })
+      .from(cricketReleases)
+      .where(and(eq(cricketReleases.leagueId, leagueId), eq(cricketReleases.status, "confirmed"))),
   ]);
 
   const realTeamById = new Map(realTeams.map((t) => [t.id, t]));
@@ -334,7 +346,12 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
         scheduledAt: s.scheduledAt?.toISOString() ?? null,
         completedAt: s.completedAt?.toISOString() ?? null,
         rtm: rtmOn(s) ? { cards: s.rtmCards, finalRaise: s.rtmFinalRaise, seconds: s.rtmSeconds, raiseSeconds: s.rtmRaiseSeconds, cardUse: s.rtmCardUse } : null,
+        releases:
+          s.round === 2
+            ? { maxReleases: s.maxReleases, refundPercent: s.releaseRefundPercent, closeAt: s.releasesCloseAt?.toISOString() ?? null, confirmedAt: s.releasesConfirmedAt?.toISOString() ?? null }
+            : null,
       })),
+    releases: releases.map((r) => ({ teamId: r.teamId, playerId: r.playerId, price: r.price, refund: r.refund ?? 0, retained: r.acquiredVia === "retained" })),
     builtAt: new Date().toISOString(),
   };
 }

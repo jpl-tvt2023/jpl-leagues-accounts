@@ -12,6 +12,18 @@ export interface SessionSettingsValues {
   rtmSeconds: number;
   rtmRaiseSeconds: number;
   rtmCardUse: "win" | "match";
+  /** Auction 2: releases per team, the refund %, and the release deadline (ISO; null = at the start). */
+  maxReleases: number;
+  releaseRefundPercent: number;
+  releasesCloseAt: string | null;
+}
+
+/** An ISO time as a datetime-local input's value, in the browser's time zone ("" for none). */
+function toLocalInput(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 const input = "mt-1 block w-28 rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-sm text-white";
@@ -25,15 +37,17 @@ function whole(text: string, min: number, max: number): number | null {
 }
 
 /**
- * A session's settings, for a new session or one that hasn't started: its timers and — in a player
- * auction of a league with released players (carry-over) — the Right to Match: cards per team, the
- * final raise, the two decision times, and when a card counts as used. The server checks them
- * again; this only catches the obvious. Its own state, so the console's refresh leaves a draft alone.
+ * A session's settings, for a new session or one that hasn't started: its timers; in a main player
+ * auction of a league with released players (carry-over), the Right to Match — cards per team, the
+ * final raise, the two decision times, and when a card counts as used; and for Auction 2 its
+ * releases — how many per team, the refund, the deadline. The server checks them again; this only
+ * catches the obvious. Its own state, so the console's refresh leaves a draft alone.
  */
 export function SessionSettingsForm({
   title,
   initial,
   rtm,
+  releases,
   busy,
   submitLabel,
   onSubmit,
@@ -43,6 +57,8 @@ export function SessionSettingsForm({
   initial: SessionSettingsValues;
   /** Show the RTM fields. */
   rtm: boolean;
+  /** Auction 2: show the release fields (locked once its releases are confirmed). */
+  releases?: { squadMax: number; confirmed: boolean };
   busy: boolean;
   submitLabel: string;
   /** Resolves true when it saved. */
@@ -57,8 +73,12 @@ export function SessionSettingsForm({
   const [rtmSeconds, setRtmSeconds] = useState(String(initial.rtmSeconds));
   const [raiseSeconds, setRaiseSeconds] = useState(String(initial.rtmRaiseSeconds));
   const [cardUse, setCardUse] = useState(initial.rtmCardUse);
+  const [maxReleases, setMaxReleases] = useState(String(initial.maxReleases));
+  const [refundPercent, setRefundPercent] = useState(String(initial.releaseRefundPercent));
+  const [closeAt, setCloseAt] = useState(toLocalInput(initial.releasesCloseAt));
   const [problem, setProblem] = useState<string | null>(null);
   const rtmOn = rtm && (whole(cards, 1, RTM_CARDS_MAX) ?? 0) > 0;
+  const releasesLocked = !!releases?.confirmed;
 
   const submit = async () => {
     const values: Partial<SessionSettingsValues> = {};
@@ -78,6 +98,15 @@ export function SessionSettingsForm({
       if (s === null) return setProblem(`The RTM decision time is ${RTM_SECONDS_MIN}–${RTM_SECONDS_MAX} seconds`);
       if (r === null) return setProblem(`The final-raise time is ${RTM_SECONDS_MIN}–${RTM_SECONDS_MAX} seconds`);
       Object.assign(values, { rtmCards: c, rtmFinalRaise: finalRaise, rtmSeconds: s, rtmRaiseSeconds: r, rtmCardUse: cardUse });
+    }
+    if (releases && !releasesLocked) {
+      const m = whole(maxReleases, 0, releases.squadMax);
+      const p = whole(refundPercent, 0, 100);
+      const at = closeAt ? new Date(closeAt) : null;
+      if (m === null) return setProblem(`Releases per team are 0–${releases.squadMax} (the squad size)`);
+      if (p === null) return setProblem("The refund is 0–100% of the price paid");
+      if (at && Number.isNaN(at.getTime())) return setProblem("The release deadline isn't a date and time");
+      Object.assign(values, { maxReleases: m, releaseRefundPercent: p, releasesCloseAt: at ? at.toISOString() : null });
     }
     setProblem(null);
     await onSubmit(values);
@@ -158,6 +187,36 @@ export function SessionSettingsForm({
               <option value="match">As soon as it says Match</option>
             </select>
           </label>
+        </fieldset>
+      )}
+
+      {releases && (
+        <fieldset className="space-y-3 rounded-lg border border-amber-400/20 p-3" disabled={releasesLocked}>
+          <legend className="px-1 text-xs font-semibold text-amber-200">Releases (Auction 2)</legend>
+          <p className="text-xs text-gray-400">
+            {releasesLocked
+              ? "The releases are confirmed — these can't change now."
+              : "Before Auction 2 starts, each team may release up to this many of its players, for this share of what it paid. Released players go back into the pool. Without a deadline, releases close when you press Start."}
+          </p>
+          <div className="flex flex-wrap items-end gap-4">
+            <label className="text-xs text-gray-400">
+              Releases per team
+              <input type="number" inputMode="numeric" min={0} max={releases.squadMax} value={maxReleases} onChange={(e) => setMaxReleases(e.target.value)} className={`${input} disabled:opacity-40`} />
+            </label>
+            <label className="text-xs text-gray-400">
+              Refund (% of the price paid)
+              <input type="number" inputMode="numeric" min={0} max={100} value={refundPercent} onChange={(e) => setRefundPercent(e.target.value)} className={`${input} disabled:opacity-40`} />
+            </label>
+            <label className="text-xs text-gray-400">
+              Release deadline (your local time, optional)
+              <input
+                type="datetime-local"
+                value={closeAt}
+                onChange={(e) => setCloseAt(e.target.value)}
+                className="mt-1 block rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-sm text-white disabled:opacity-40"
+              />
+            </label>
+          </div>
         </fieldset>
       )}
 

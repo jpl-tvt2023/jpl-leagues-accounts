@@ -7,8 +7,9 @@
  *        Auction 2 can't be created now, or null) },
  *      and `auction2`: { auction2 (its release window, or null), releases (every team's marks and
  *      confirmed releases) } — the console's view; the room's snapshot never has the marks.
- *      ?extras=1 — only { league, sessionId, events, short }: no snapshot, no clock tick (the host
- *      room polls this; its live state comes from the room's stream).
+ *      ?extras=1 — only { league, sessionId, events, short, auction2 } (auction2 as above while
+ *      Auction 2 is the room's session, else null): no snapshot, no clock tick (the host room polls
+ *      this; its live state comes from the room's stream).
  * POST /api/admin/[leagueId]/cricket/auction — { action, … }:
  *        create { type, round?: 1 | 2, scheduledAt?, bidTimerSeconds?, nominationTimeoutSeconds?,
  *          intermissionSeconds?, rtmCards?, rtmFinalRaise?, rtmSeconds?, rtmRaiseSeconds?,
@@ -17,6 +18,7 @@
  *        update { sessionId, …the same timers, RTM and release fields } (before the start — the
  *          release fields until the releases are confirmed; fields left out stay)
  *        release { teamId, playerId, mark: boolean } — mark (or cancel) a team's release for Auction 2
+ *        close-releases { sessionId } — confirm Auction 2's releases now, ahead of its deadline or start
  *        schedule { sessionId, scheduledAt } · delete { sessionId } · start / pause / resume { sessionId }
  *        set-order { sessionId, teamIds: string[] | null } (before the start: every team once, or
  *          null for an order drawn at random at the start)
@@ -41,7 +43,7 @@ import { buildAuctionSnapshot, pickCurrent } from "@/lib/sports/cricket/auction/
 import { decideRtm, getSession, nominateLot, tick } from "@/lib/sports/cricket/auction/engine";
 import { parseRtmDecision } from "@/lib/sports/cricket/auction/rtm";
 import { auction2Block, sortSessions } from "@/lib/sports/cricket/auction/rounds";
-import { firstMatchAt, releasesView, setRelease } from "@/lib/sports/cricket/auction/releases";
+import { closeReleasesNow, firstMatchAt, releasesView, setRelease } from "@/lib/sports/cricket/auction/releases";
 import {
   cancelOpenLot,
   completeSession,
@@ -76,8 +78,13 @@ export async function GET(request: NextRequest) {
     if (request.nextUrl.searchParams.get("extras") === "1") {
       const sessions = sortSessions(await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, info.league.id)));
       const current = pickCurrent(sessions);
-      const [events, short] = await Promise.all([current ? recentTurnEvents(current.id) : Promise.resolve([]), shortSquads(leagueId)]);
-      return NextResponse.json({ league, sessionId: current?.id ?? null, events, short }, { headers: { "Cache-Control": "no-store" } });
+      const [events, short, auction2] = await Promise.all([
+        current ? recentTurnEvents(current.id) : Promise.resolve([]),
+        shortSquads(leagueId),
+        // The host room's release overview, while Auction 2 is the room's session.
+        current?.round === 2 ? releasesView(info.league.id, null) : Promise.resolve(null),
+      ]);
+      return NextResponse.json({ league, sessionId: current?.id ?? null, events, short, auction2 }, { headers: { "Cache-Control": "no-store" } });
     }
     let snap = await buildAuctionSnapshot(leagueId);
     if (snap?.current?.status === "active") {
@@ -146,6 +153,9 @@ export async function POST(request: NextRequest) {
         result = await setRelease(leagueId, str(b.teamId), b.playerId, b.mark, { userId: await sessionUserId(request), actor: "admin" });
         break;
       }
+      case "close-releases":
+        result = await closeReleasesNow(leagueId, sessionId);
+        break;
       case "update":
         result = await updatePendingSession(leagueId, sessionId, b);
         break;

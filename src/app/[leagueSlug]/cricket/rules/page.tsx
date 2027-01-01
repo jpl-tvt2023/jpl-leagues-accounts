@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useLeague } from "@/lib/league-context";
 import { formatLakhs } from "@/lib/format/currency";
 import { ROLES, ROLE_LABELS } from "@/lib/sports/cricket/squad-rules";
+import { formatIst } from "@/lib/sports/cricket/sheets/ist";
 import { formatCaps } from "@/lib/sports/registry";
 import { CricketShell, Card } from "../_components/CricketShell";
 import { useCricketLeague } from "../_components/useCricketLeague";
@@ -27,8 +28,10 @@ export default function CricketRulesPage() {
   const r = c?.squadRules;
   // The player auction's Right to Match, when it gives cards (a league carried on from last season).
   const rtm = data?.auctionSessions.find((x) => x.type === "player" && x.rtm)?.rtm ?? null;
+  // Auction 2, when the admin has set one up: releases, then replacements, before the first match.
+  const auction2 = data?.auctionSessions.find((x) => x.round === 2)?.releases ?? null;
   // Sections are lettered in order, skipping the ones this league doesn't have.
-  const order = ["league", "money", ...(c?.franchiseAuctionEnabled ? ["franchise"] : []), "auction", ...(rtm ? ["rtm"] : []), "squad", "scoring"];
+  const order = ["league", "money", ...(c?.franchiseAuctionEnabled ? ["franchise"] : []), "auction", ...(rtm ? ["rtm"] : []), ...(auction2 ? ["auction2"] : []), "squad", "scoring"];
   const n = (key: string) => String.fromCharCode(65 + order.indexOf(key));
 
   return (
@@ -39,7 +42,8 @@ export default function CricketRulesPage() {
             <p>
               Each manager builds a squad of real {data.tournament.name} players in a live auction. Every player in your squad
               scores their fantasy points from every match of the tournament; your total is the sum. The highest total at the
-              end wins. There are no captains, no transfers and no weekly line-ups — once the auction ends, your squad is final.
+              end wins. There are no captains, no transfers and no weekly line-ups — once the auction ends, your squad is final
+              {auction2 ? " (apart from Auction 2, below)" : ""}.
             </p>
           </Section>
 
@@ -118,6 +122,28 @@ export default function CricketRulesPage() {
                 The team has {rtm.seconds} seconds to decide{rtm.finalRaise && `, and again after a final raise; the highest bidder has ${rtm.raiseSeconds} seconds for the raise`}. If time
                 runs out the team lets him go{rtm.finalRaise && ", and a raise not made means the team gets him"}. There&apos;s no RTM when the
                 team already has the top bid, has no card left, or couldn&apos;t pay and still complete its squad.
+              </p>
+            </Section>
+          )}
+
+          {auction2 && (
+            <Section n={n("auction2")} title="Auction 2">
+              <p>
+                Before the season&apos;s first match there is one more player auction, for players who are ruled out or won&apos;t play.{" "}
+                {auction2.maxReleases === 0 ? (
+                  <>It takes no releases: it&apos;s for the players nobody owns.</>
+                ) : (
+                  <>
+                    Until it starts{auction2.closeAt ? ` — or the release deadline, ${formatIst(new Date(auction2.closeAt))} IST, if that comes first` : ""}, each team
+                    may release up to <strong className="text-white">{auction2.maxReleases}</strong> of its players. Each gives back{" "}
+                    <strong className="text-white">{auction2.refundPercent === 100 ? "the full price paid" : `${auction2.refundPercent}% of the price paid`}</strong>{" "}
+                    (for a retained player, of his recorded price), in whole lakhs. Your marks are yours alone until the releases are confirmed.
+                  </>
+                )}
+              </p>
+              <p>
+                Released players go back into the pool: any team may buy them, including the team that let them go. Auction 2 then runs like the
+                auction above{rtm ? ", without the Right to Match" : ""}. Once it ends, squads are final.
               </p>
             </Section>
           )}

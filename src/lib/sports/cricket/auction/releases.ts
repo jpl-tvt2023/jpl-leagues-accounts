@@ -200,9 +200,32 @@ export async function confirmReleasesTx(tx: Tx, session: CricketAuctionSession, 
 }
 
 /** After a confirmation commits: the turn event, and the `auction-2-releases` backup. Neither may fail it. */
-export async function afterReleasesConfirmed(session: CricketAuctionSession, result: ReleaseConfirmation, by: "deadline" | "start"): Promise<void> {
-  await logTurnEvent({ sessionId: session.id, leagueId: session.leagueId, event: "releases-confirmed", actor: by === "start" ? "admin" : "stream", detail: { by, ...result } });
+export async function afterReleasesConfirmed(session: CricketAuctionSession, result: ReleaseConfirmation, by: "deadline" | "start" | "admin"): Promise<void> {
+  await logTurnEvent({ sessionId: session.id, leagueId: session.leagueId, event: "releases-confirmed", actor: by === "deadline" ? "stream" : "admin", detail: { by, ...result } });
   await saveSnapshot(session.leagueId, "auction-2-releases", null).catch((err) => console.error("cricket auto-snapshot (Auction 2 releases) failed:", err));
+}
+
+/**
+ * The admin closes the releases now, ahead of the deadline or the start: they are confirmed as
+ * they stand (see confirmReleasesTx). Not once the season's first match has begun.
+ */
+export async function closeReleasesNow(leagueId: string, sessionId: string): Promise<ActionResult<{ count: number }>> {
+  const info = await loadCricketLeague(leagueId);
+  if (!info) return fail(404, "Not a cricket league");
+  const [s] = await db
+    .select()
+    .from(cricketAuctionSessions)
+    .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.leagueId, info.league.id)))
+    .limit(1);
+  if (!s || s.round !== 2) return fail(404, "That isn't this league's Auction 2");
+  if (s.status !== "pending" || s.releasesConfirmedAt) return fail(409, "The releases are already confirmed");
+  const now = new Date();
+  const firstMatch = await firstMatchAt(info.tournament.id);
+  if (seasonStarted(firstMatch, now)) return fail(409, "The season has started — Auction 2's releases can't be confirmed; delete Auction 2 instead");
+  const result = await db.transaction((tx) => confirmReleasesTx(tx, s, now));
+  if (!result) return fail(409, "The releases are already confirmed");
+  await afterReleasesConfirmed(s, result, "admin");
+  return { ok: true, count: result.count };
 }
 
 /**

@@ -6,7 +6,10 @@ import { formatLakhs } from "@/lib/format/currency";
 import { formatIst } from "@/lib/sports/cricket/sheets/ist";
 import type { AuctionSnapshot } from "@/lib/sports/cricket/auction/snapshot";
 import { RTM_DEFAULTS } from "@/lib/sports/cricket/auction/session-options";
+import type { Auction2Info, ReleaseRow } from "@/lib/sports/cricket/auction/releases";
 import { sessionLabel } from "@/components/cricket/view-helpers";
+import { istWhen } from "@/components/cricket/auction/ReleasePanel";
+import { releaseSettingsLine } from "@/components/cricket/auction/release-view";
 import { SessionSettingsForm, type SessionSettingsValues } from "./SessionSettingsForm";
 
 type AdminState = AuctionSnapshot & {
@@ -16,13 +19,16 @@ type AdminState = AuctionSnapshot & {
    * releases per team (the squad size), the first match, and why Auction 2 can't be created now.
    */
   setup: { rtmRights: number; bidTimerSeconds: number; nominationTimeoutSeconds: number; squadMax: number; firstMatchAt: string | null; auction2Blocked: string | null };
+  /** Auction 2's releases: every team's marks and confirmed releases (the room's snapshot never has the marks). */
+  auction2: { auction2: Auction2Info | null; releases: ReleaseRow[] };
 };
 
 type AdminSession = AdminState["sessions"][number];
 
-/** A session's settings in one line: its timers and, with RTM, the cards and clocks. */
+/** A session's settings in one line: its timers; with RTM, the cards and clocks; for Auction 2, its releases. */
 function settingsLine(s: AdminSession): string {
   const timers = `Bid ${s.bidTimerSeconds}s · Nomination ${s.nominationTimeoutSeconds}s · Between lots ${s.intermissionSeconds}s`;
+  if (s.releases) return `${timers} · ${releaseSettingsLine(s.releases, istWhen)}`;
   if (!s.rtm) return timers;
   const raise = s.rtm.finalRaise ? `final raise ${s.rtm.raiseSeconds}s` : "no final raise";
   return `${timers} · RTM ${s.rtm.cards} card${s.rtm.cards === 1 ? "" : "s"} each (decide ${s.rtm.seconds}s, ${raise}, a card is used ${s.rtm.cardUse === "match" ? "on a Match" : "when the team gets the player"})`;
@@ -34,7 +40,56 @@ function valuesOf(s: AdminSession): SessionSettingsValues {
     nominationTimeoutSeconds: s.nominationTimeoutSeconds,
     intermissionSeconds: s.intermissionSeconds,
     ...(s.rtm ? { rtmCards: s.rtm.cards, rtmFinalRaise: s.rtm.finalRaise, rtmSeconds: s.rtm.seconds, rtmRaiseSeconds: s.rtm.raiseSeconds, rtmCardUse: s.rtm.cardUse } : RTM_DEFAULTS),
+    maxReleases: s.releases?.maxReleases ?? 0,
+    releaseRefundPercent: s.releases?.refundPercent ?? 100,
+    releasesCloseAt: s.releases?.closeAt ?? null,
   };
+}
+
+/**
+ * A pending Auction 2's releases on its card: what each team has marked (or, once confirmed,
+ * released), with each refund, and Close releases now. Teams mark their own in the auction room;
+ * the admin can mark for any team in the host room.
+ */
+function Auction2Marks({
+  session,
+  data,
+  teams,
+  busy,
+  onClose,
+}: {
+  session: AdminSession;
+  data: AdminState["auction2"] | undefined;
+  teams: AdminState["teams"];
+  busy: boolean;
+  onClose: () => void;
+}) {
+  const confirmed = !!session.releases?.confirmedAt;
+  const rows = data?.releases ?? [];
+  return (
+    <div className="mt-2 rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-xs" aria-label="Auction 2 releases">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-amber-200">{confirmed ? "Released" : "Marked for release"}</span>
+        {!confirmed && (
+          <button type="button" disabled={busy || !data?.auction2?.open} className={btn} onClick={onClose}>
+            Close releases now
+          </button>
+        )}
+      </div>
+      <ul className="mt-1 space-y-0.5 text-gray-300">
+        {teams.map((t) => {
+          const mine = rows.filter((r) => r.teamId === t.id);
+          return (
+            <li key={t.id}>
+              <span className="text-white">{t.displayName}:</span> {mine.length ? mine.map((r) => `${r.name} (${formatLakhs(r.refund)} back)`).join(", ") : "none"}
+            </li>
+          );
+        })}
+      </ul>
+      {!confirmed && data?.auction2 && !data.auction2.open && <p className="mt-1 text-gray-400">{data.auction2.closedReason}</p>}
+      {!confirmed && <p className="mt-1 text-gray-500">Teams mark their own in the auction room; you can mark for a team in the host room.</p>}
+    </div>
+  );
 }
 
 const btn = "rounded-lg border border-white/15 px-3 py-1.5 text-sm text-gray-200 hover:bg-white/10 disabled:opacity-40";
@@ -160,8 +215,8 @@ export function CricketAuctionAdmin({
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
   const [scheduleAt, setScheduleAt] = useState("");
-  /** The settings form open now: for a new session of a type, or for editing a pending one. */
-  const [form, setForm] = useState<{ create: "franchise" | "player" } | { edit: string } | null>(null);
+  /** The settings form open now: for a new session (of a type, or Auction 2), or for editing a pending one. */
+  const [form, setForm] = useState<{ create: "franchise" | "player" | "auction2" } | { edit: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -210,6 +265,8 @@ export function CricketAuctionAdmin({
   const hostRoom = `/admin/${leagueId}/cricket/auction`;
   const hasFranchise = state.sessions.some((s) => s.type === "franchise");
   const hasPlayer = state.sessions.some((s) => s.type === "player" && s.round === 1);
+  const mainDone = state.sessions.some((s) => s.type === "player" && s.round === 1 && s.status === "completed");
+  const hasAuction2 = state.sessions.some((s) => s.round === 2);
   const started = state.sessions.some((s) => s.status !== "pending");
   const label = (type: "franchise" | "player", round = 1) => sessionLabel(type, franchiseEnabled, round);
   // RTM is for the main player auction, in a league with released players (or to turn it off
@@ -220,7 +277,12 @@ export function CricketAuctionAdmin({
     nominationTimeoutSeconds: state.setup.nominationTimeoutSeconds,
     intermissionSeconds: 5,
     ...RTM_DEFAULTS,
+    maxReleases: Math.min(2, state.setup.squadMax),
+    releaseRefundPercent: 100,
+    releasesCloseAt: null,
   };
+  const startText = (s: AdminSession) =>
+    s.round === 2 ? "Start Auction 2 now? Releases not yet confirmed are confirmed first — teams can't change them after." : `Start the ${label(s.type, s.round).toLowerCase()} now?`;
 
   return (
     <div className="space-y-4">
@@ -250,7 +312,7 @@ export function CricketAuctionAdmin({
                 <span className="flex flex-wrap gap-2">
                   {s.status === "pending" && (
                     <>
-                      <button type="button" disabled={busy} className={primary} onClick={() => act({ action: "start", sessionId: s.id }, `Start the ${label(s.type, s.round).toLowerCase()} now?`)}>
+                      <button type="button" disabled={busy} className={primary} onClick={() => act({ action: "start", sessionId: s.id }, startText(s))}>
                         Start
                       </button>
                       <button type="button" disabled={busy} className={btn} onClick={() => setForm({ edit: s.id })}>
@@ -259,7 +321,17 @@ export function CricketAuctionAdmin({
                       <button type="button" disabled={busy || !scheduleAt} className={btn} onClick={() => act({ action: "schedule", sessionId: s.id, scheduledAt: new Date(scheduleAt).toISOString() })}>
                         Set time
                       </button>
-                      <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "delete", sessionId: s.id }, "Delete this session?")}>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        className={btn}
+                        onClick={() =>
+                          act(
+                            { action: "delete", sessionId: s.id },
+                            s.round === 2 && s.releases?.confirmedAt ? "Delete Auction 2? Its released players go back to their teams and the refunds come back out of the purses." : "Delete this session?",
+                          )
+                        }
+                      >
                         Delete
                       </button>
                     </>
@@ -287,12 +359,22 @@ export function CricketAuctionAdmin({
                 </span>
               </div>
               <p className="mt-1 text-xs text-gray-500">{settingsLine(s)}</p>
+              {s.round === 2 && s.status === "pending" && (
+                <Auction2Marks
+                  session={s}
+                  data={state.auction2}
+                  teams={state.teams}
+                  busy={busy}
+                  onClose={() => void act({ action: "close-releases", sessionId: s.id }, "Close the releases now? The marked players leave their squads and the refunds go into the purses. Teams can't change their releases after this.")}
+                />
+              )}
               {s.status === "pending" && form && "edit" in form && form.edit === s.id && (
                 <SessionSettingsForm
                   key={s.id}
                   title={`${label(s.type, s.round)} settings`}
                   initial={valuesOf(s)}
                   rtm={rtmFields(s.type, s)}
+                  releases={s.round === 2 ? { squadMax: state.setup.squadMax, confirmed: !!s.releases?.confirmedAt } : undefined}
                   busy={busy}
                   submitLabel="Save settings"
                   onCancel={() => setForm(null)}
@@ -322,18 +404,32 @@ export function CricketAuctionAdmin({
               + {label("player")}
             </button>
           )}
+          {mainDone && !hasAuction2 && (
+            <button
+              type="button"
+              disabled={busy || !!state.setup.auction2Blocked}
+              className={btn}
+              title="One more player auction before the first match: teams may release players for a refund, then buy replacements"
+              onClick={() => setForm({ create: "auction2" })}
+            >
+              + Auction 2
+            </button>
+          )}
         </div>
+        {mainDone && !hasAuction2 && state.setup.auction2Blocked && <p className="mt-2 text-xs text-gray-400">Auction 2: {state.setup.auction2Blocked}.</p>}
         {form && "create" in form && (
           <SessionSettingsForm
             key={`new-${form.create}`}
-            title={`New ${label(form.create).toLowerCase()}`}
+            title={form.create === "auction2" ? "New Auction 2" : `New ${label(form.create).toLowerCase()}`}
             initial={newValues}
-            rtm={rtmFields(form.create)}
+            rtm={form.create === "auction2" ? false : rtmFields(form.create)}
+            releases={form.create === "auction2" ? { squadMax: state.setup.squadMax, confirmed: false } : undefined}
             busy={busy}
-            submitLabel={`Create ${label(form.create).toLowerCase()}`}
+            submitLabel={form.create === "auction2" ? "Create Auction 2" : `Create ${label(form.create).toLowerCase()}`}
             onCancel={() => setForm(null)}
             onSubmit={async (values) => {
-              const ok = await act({ action: "create", type: form.create, scheduledAt: scheduleAt ? new Date(scheduleAt).toISOString() : null, ...values });
+              const kind = form.create === "auction2" ? { type: "player", round: 2 } : { type: form.create };
+              const ok = await act({ action: "create", ...kind, scheduledAt: scheduleAt ? new Date(scheduleAt).toISOString() : null, ...values });
               if (ok) setForm(null);
               return ok;
             }}
@@ -371,7 +467,8 @@ export function CricketAuctionAdmin({
       <section className="rounded-2xl border border-red-500/20 bg-red-500/5 p-5">
         <h2 className="font-semibold text-white">Start over</h2>
         <p className="mt-1 text-xs text-gray-400">
-          Deletes every session, sale{franchiseEnabled ? ", franchise" : ""} and penalty and restores every purse. Wishlists stay.
+          Deletes every session, sale{franchiseEnabled ? ", franchise" : ""}, penalty and Auction 2 release and restores every purse. Retained players stay (one released in
+          Auction 2 goes back to its team), and so do wishlists.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button

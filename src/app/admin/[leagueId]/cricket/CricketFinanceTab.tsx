@@ -5,8 +5,9 @@ import { formatLakhs } from "@/lib/format/currency";
 import type { FinanceRow } from "@/lib/sports/cricket/admin";
 
 /**
- * Finance: where each team's money went — players, its franchise and penalty redemptions. A league
- * with no franchise auction (`franchiseEnabled` false) has no Franchise column.
+ * Finance: where each team's money went — players, its franchise and penalty redemptions — and,
+ * after Auction 2, what its releases gave back. A league with no franchise auction
+ * (`franchiseEnabled` false) has no Franchise column; one with no releases no Released column.
  */
 export function CricketFinanceTab({ leagueId, franchiseEnabled }: { leagueId: string; franchiseEnabled: boolean }) {
   const [data, setData] = useState<{ startingPurse: number; carryOver: { topUp: number } | null; rows: FinanceRow[] } | null>(null);
@@ -31,6 +32,7 @@ export function CricketFinanceTab({ leagueId, franchiseEnabled }: { leagueId: st
   const total = (f: FinanceRow) => f.players.spent + (f.franchise?.price ?? 0) + f.penalties.redemptionSpent;
   const carried = data.carryOver !== null;
   const anyRetained = data.rows.some((f) => f.retained.count > 0);
+  const anyReleased = data.rows.some((f) => f.released.count > 0);
 
   return (
     <div>
@@ -41,6 +43,7 @@ export function CricketFinanceTab({ leagueId, franchiseEnabled }: { leagueId: st
             ? `Each team started with the purse it had left last season plus a ${formatLakhs(data.carryOver!.topUp)} top-up. Retained players came with the team and cost nothing here.`
             : `Every team started with ${formatLakhs(data.startingPurse)}.`}{" "}
           Spending is players bought{franchiseEnabled ? ", the franchise," : ""} and penalty slots redeemed.
+          {anyReleased && " A player released in Auction 2 still counts as bought — that money was spent; his refund went back into the purse."}
         </p>
       </div>
       <div className="overflow-x-auto rounded-2xl border border-white/10 bg-white/5">
@@ -54,6 +57,7 @@ export function CricketFinanceTab({ leagueId, franchiseEnabled }: { leagueId: st
               {franchiseEnabled && <th className="px-4 py-3">Franchise</th>}
               <th className="px-4 py-3 text-right">Penalties</th>
               <th className="px-4 py-3 text-right">Spent</th>
+              {anyReleased && <th className="px-4 py-3 text-right">Released (Auction 2)</th>}
               <th className="px-4 py-3 text-right">Purse left</th>
             </tr>
           </thead>
@@ -96,11 +100,19 @@ export function CricketFinanceTab({ leagueId, franchiseEnabled }: { leagueId: st
                   <td className="px-4 py-3 text-right text-gray-300">
                     {formatLakhs(f.spent)}
                     {!adds && (
-                      <span className="block text-xs text-amber-300" title={`Players${franchiseEnabled ? " + franchise" : ""} + redemptions doesn't match the team's spending — check the auction's corrections`}>
+                      <span
+                        className="block text-xs text-amber-300"
+                        title={`Players${franchiseEnabled ? " + franchise" : ""} + redemptions doesn't match the team's spending, or spent + purse left − refunds isn't the opening purse — check the auction's corrections`}
+                      >
                         doesn&apos;t add up
                       </span>
                     )}
                   </td>
+                  {anyReleased && (
+                    <td className="px-4 py-3 text-right text-gray-300">
+                      {f.released.count === 0 ? "—" : `${f.released.count} · ${formatLakhs(f.released.refund)} back`}
+                    </td>
+                  )}
                   <td className="px-4 py-3 text-right font-semibold text-white">{formatLakhs(f.purse)}</td>
                 </tr>
               );

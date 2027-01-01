@@ -26,6 +26,10 @@ import { buildCricketFeed } from "@/lib/sports/cricket/auction/feed-view";
 import { cricketFinalResults } from "@/lib/sports/cricket/auction/results-view";
 import { CRICKET_AUCTION_FORMAT } from "@/lib/sports/registry";
 import { sessionLabel } from "@/components/cricket/view-helpers";
+import { istWhen } from "@/components/cricket/auction/ReleasePanel";
+import { releaseSettingsLine } from "@/components/cricket/auction/release-view";
+import type { Auction2Info, ReleaseRow } from "@/lib/sports/cricket/auction/releases";
+import { ReleaseOverview } from "./ReleaseOverview";
 import { SalesCorrections } from "./SalesCorrections";
 import { TurnCorrections, type TurnEvent } from "./TurnCorrections";
 
@@ -39,13 +43,16 @@ interface Extras {
   sessionId: string | null;
   events: TurnEvent[];
   short: Array<{ teamId: string; name: string; needed: number }>;
+  /** While Auction 2 is the room's session: every team's releases (the room's snapshot never has the marks). */
+  auction2: { auction2: Auction2Info | null; releases: ReleaseRow[] } | null;
 }
 
 /**
  * The cricket auction's host room (league admins and the superadmin), like the FPL admin room: run
  * the session, watch the lot and every squad live, correct turns, nominate for a team, make a Right
- * to Match decision for the team a lot waits on, undo or move sales. The live state comes from the
- * room's own stream; turn events from a light admin poll.
+ * to Match decision for the team a lot waits on, undo or move sales, and — before Auction 2 starts —
+ * mark or cancel releases for any team. The live state comes from the room's own stream; turn
+ * events and the releases from a light admin poll.
  */
 export default function CricketHostRoomPage() {
   const { leagueId } = useParams<{ leagueId: string }>();
@@ -130,14 +137,18 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
   const [picked, setPicked] = useState<NomineePick>(null);
 
   const cur = state?.current ?? null;
-  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}` : null;
+  const saleKey = state ? `${state.sales[0]?.lotId ?? ""}:${cur?.soldCount ?? 0}:${cur?.sessionId ?? ""}:${cur?.status ?? ""}:${cur?.releases?.confirmedAt ?? ""}` : null;
   useEffect(() => {
     if (saleKey) reloadView();
   }, [saleKey, reloadView]);
   const penalties = state?.teams.reduce((s, t) => s + t.penaltySlots, 0) ?? 0;
   const feedPayload = useCricketFeed(slug, cur ? `${cur.sessionId}:${cur.soldCount}:${state?.sales[0]?.lotId ?? ""}:${penalties}:${cur.status}` : null);
-  // The franchise auction's sales stay correctable during the (main) player auction.
-  const otherSession = cur?.round === 1 ? (state?.sessions.find((s) => s.type === "franchise" && s.id !== cur?.sessionId && s.status === "completed") ?? null) : null;
+  // The other session whose sales are listed too: during the main player auction the franchise
+  // auction's (still correctable), during Auction 2 the main auction's (final).
+  const otherSession =
+    cur?.round === 2
+      ? (state?.sessions.find((s) => s.type === "player" && s.round === 1) ?? null)
+      : (state?.sessions.find((s) => s.type === "franchise" && s.id !== cur?.sessionId && s.status === "completed") ?? null);
   const otherFeed = useCricketFeed(slug, otherSession ? `${otherSession.id}:${state?.sales[0]?.lotId ?? ""}` : null, otherSession?.id);
 
   /** Run an admin action; true if it went through. Completing with short squads offers to force it. */
@@ -256,6 +267,7 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
             {cur.rtm.finalRaise ? `final raise ${cur.rtm.raiseSeconds}s` : "no final raise"} · a card is used {cur.rtm.cardUse === "match" ? "on a Match" : "when the team gets him"}
           </span>
         )}
+        {cur.releases && <span>{releaseSettingsLine(cur.releases, istWhen)}</span>}
         {cur.type === "player" && extras.short.length > 0 && (
           <span className="text-amber-200">Short of a full squad: {extras.short.map((s) => `${s.name} (${s.needed})`).join(", ")}</span>
         )}
@@ -271,6 +283,19 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
           <div className="mb-2 text-[11px] uppercase tracking-widest text-green-300">{label} — not started</div>
           {cur.scheduledAt ? <ScheduledCountdown scheduledAt={cur.scheduledAt} now={now} /> : <p className="text-sm text-gray-300">No start time set. Press Start when everyone is in.</p>}
         </div>
+      )}
+
+      {cur.round === 2 && cur.status === "pending" && cur.releases && view && (
+        <ReleaseOverview
+          view={view}
+          teams={state.teams.map((t) => ({ id: t.id, name: t.displayName }))}
+          data={extras.auction2}
+          settings={cur.releases}
+          sessionId={cur.sessionId}
+          now={clock}
+          busy={busy}
+          act={act}
+        />
       )}
 
       {cur.status === "completed" && view && (
@@ -327,14 +352,19 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
         <LiveFeed title={cur.status === "completed" ? "Auction log" : "Live Feed"} entries={feed} maxHeightClass="max-h-96" />
         <SalesCorrections
           groups={[
-            { title: label, lots: soldOnly(feedPayload) },
-            ...(otherSession ? [{ title: sessionLabel("franchise", true), lots: soldOnly(otherFeed) }] : []),
+            { title: label, lots: soldOnly(feedPayload), final: playerFinal },
+            ...(otherSession
+              ? [
+                  cur.round === 2
+                    ? { title: "Main auction", lots: soldOnly(otherFeed), final: true }
+                    : { title: sessionLabel("franchise", true), lots: soldOnly(otherFeed), final: playerFinal },
+                ]
+              : []),
           ]}
           teams={state.teams.map((t) => ({ id: t.id, name: t.displayName }))}
           nameOf={nameOf}
           busy={busy}
           act={act}
-          final={playerFinal}
         />
       </div>
     </>

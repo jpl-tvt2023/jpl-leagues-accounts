@@ -10,7 +10,8 @@
  * the start confirming them; buying a released player back, and replacements; undo for its sales
  * but not the main auction's; a deadline confirming on a read, with a refund % edited before it;
  * the first match passing; delete putting everything back (and refused once a refund is spent);
- * finance adding up; reset bringing retained players back; and a backup round-trip.
+ * finance adding up; reset bringing retained players back; a backup round-trip; and, in the
+ * browser, the console's Auction 2 form, a team's release panel and the host room closing the releases.
  *
  * Run with: npm run test:e2e -- tests/league-types/cricket-auction-2.spec.ts
  */
@@ -29,6 +30,8 @@ import {
   ensureTeamPerson,
   seedMiniTournament,
   testDb,
+  uiSignInSuperadmin,
+  uiSignInTeam,
   uniqueSlug,
   waitForCricketAuction,
   type CricketLeagueRef,
@@ -43,6 +46,7 @@ import {
   cricketSquadPlayers,
   cricketTeamState,
 } from "../../src/lib/db/schema-cricket";
+import { formatLakhs } from "../../src/lib/format/currency";
 
 type Row = Record<string, string | number>;
 
@@ -98,6 +102,7 @@ test.describe.serial("cricket: Auction 2 (release and replace)", () => {
   /** The default Auction 2 (2 releases each, the full price back), run to the end. */
   let main: Lg;
   let lot1 = "";
+  let baseURL = "";
 
   /** A Simple league carried over with RETAINED (1000 each), each team's person, and its main auction simulated. */
   async function readyLeague(request: APIRequestContext, tournamentId: string): Promise<Lg> {
@@ -189,7 +194,8 @@ test.describe.serial("cricket: Auction 2 (release and replace)", () => {
 
   const waitSold = (request: APIRequestContext, lg: Lg, lotId: string) => waitForCricketAuction(request, lg.league.slug, (s) => s.sales.some((x) => x.lotId === lotId), 40_000);
 
-  test.beforeAll(async ({ request }) => {
+  test.beforeAll(async ({ request }, testInfo) => {
+    baseURL = String(testInfo.project.use.baseURL ?? "");
     await apiSignInSuperadmin(request);
     futureId = (await seedMiniTournament(request, uniqueSlug("a2"), { fixturesFrom: new Date(Date.now() + 30 * DAY) })).id;
     pastId = (await seedMiniTournament(request, uniqueSlug("a2p"))).id;
@@ -533,5 +539,68 @@ test.describe.serial("cricket: Auction 2 (release and replace)", () => {
     expect(restored.status(), await restored.text()).toBe(200);
     expect(await stateOf()).toEqual(before);
     await financeAddsUp(request, main);
+  });
+
+  test("browser: the console makes Auction 2; a team releases from its panel; the host room closes the releases", async ({ page, browser, request }) => {
+    const lg = await readyLeague(request, futureId);
+    const slug = lg.league.slug;
+    const squad = await squads(lg);
+    const mine = squad.filter((r) => r.teamId === lg.teamId[A]);
+    const b1 = mine.find((r) => r.via === "auction")!;
+    const other = mine.find((r) => r.playerId !== b1.playerId)!;
+    /** MINI_CRICKET names: "MI3" is "MI Player 3". */
+    const name = (code: string) => code.replace(/^([A-Z]+)(\d+)$/, "$1 Player $2");
+    const refund = Math.floor(b1.price / 2);
+
+    // The console: + Auction 2, with one release each for half the price.
+    await uiSignInSuperadmin(page);
+    await page.goto(`/admin/${slug}/cricket`);
+    await page.getByRole("button", { name: "Auction", exact: true }).click();
+    await page.getByRole("button", { name: "+ Auction 2", exact: true }).click();
+    const form = page.getByRole("form", { name: "New Auction 2" });
+    await expect(form.getByRole("group", { name: "Releases (Auction 2)" })).toBeVisible();
+    await expect(form.getByText("Right to Match (RTM)")).toHaveCount(0);
+    await form.getByLabel("Bid timer (seconds)").fill("4");
+    await form.getByLabel("Releases per team").fill("1");
+    await form.getByLabel("Refund (% of the price paid)").fill("50");
+    await form.getByRole("button", { name: "Create Auction 2" }).click();
+    await expect(page.getByText("Up to 1 release each · 50% of the price back · releases close at the start", { exact: false })).toBeVisible();
+    const s = await cricketAuctionState(request, slug);
+    expect(s.current).toMatchObject({ round: 2, status: "pending", releases: { maxReleases: 1, refundPercent: 50, closeAt: null, confirmedAt: null } });
+    lg.auction2 = s.current!.sessionId;
+
+    // Alpha, in the room: mark, keep, mark again — one at most.
+    const teamCtx = await browser.newContext({ baseURL });
+    const team = await teamCtx.newPage();
+    await uiSignInTeam(team, slug, A);
+    await team.goto(`/${slug}/cricket/auction`);
+    const panel = team.getByRole("region", { name: "Your releases for Auction 2" });
+    await expect(panel).toContainText("0 of 1 marked", { timeout: 60_000 });
+    await expect(panel).toContainText(`releasing him gives ${formatLakhs(refund)} back (50% of ${formatLakhs(b1.price)})`);
+    await panel.getByRole("button", { name: `Release ${name(b1.code)}` }).click();
+    await expect(panel).toContainText("1 of 1 marked");
+    await expect(panel.getByRole("button", { name: `Release ${name(other.code)}` })).toBeDisabled();
+    await panel.getByRole("button", { name: `Keep ${name(b1.code)}` }).click();
+    await expect(panel).toContainText("0 of 1 marked");
+    await panel.getByRole("button", { name: `Release ${name(b1.code)}` }).click();
+    await expect(panel).toContainText("1 of 1 marked");
+    expect((await releasesOf(request, lg, A)).releases).toEqual([expect.objectContaining({ playerId: b1.playerId, status: "pending", refund })]);
+
+    // The host room shows Alpha's mark, and closes the releases.
+    page.on("dialog", (d) => void d.accept());
+    await page.goto(`/admin/${slug}/cricket/auction`);
+    const overview = page.getByRole("region", { name: "Auction 2 releases" });
+    await expect(overview).toContainText(`Alpha XI · 1 of 1 marked: ${name(b1.code)}`, { timeout: 60_000 });
+    await overview.getByRole("button", { name: "Close releases now" }).click();
+    await expect(overview).toContainText(`Alpha XI: ${name(b1.code)} (${formatLakhs(refund)} back)`, { timeout: 20_000 });
+    expect((await financeAddsUp(request, lg))[A].refunded).toBe(refund);
+    expect((await turnEvents(lg.auction2, "releases-confirmed")).map((e) => e.by)).toEqual(["admin"]);
+
+    // Alpha's room and the squads page show what was released.
+    await expect(team.getByRole("region", { name: "Released for Auction 2" })).toContainText(`Alpha XI: ${name(b1.code)} (${formatLakhs(refund)} back)`, { timeout: 30_000 });
+    await expect(panel).toContainText(`${formatLakhs(refund)} came back to your purse`);
+    await team.goto(`/${slug}/cricket/squads`);
+    await expect(team.getByText("Released for Auction 2")).toBeVisible({ timeout: 30_000 });
+    await teamCtx.close();
   });
 });

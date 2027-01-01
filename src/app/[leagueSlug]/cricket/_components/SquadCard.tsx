@@ -8,9 +8,13 @@ import type { CricketLeaguePayload } from "./useCricketLeague";
 import { Card } from "./CricketShell";
 import { indexView, pts, ROLE_STYLE, squadPriceText, squadSizeText } from "./view-helpers";
 
-/** One team's squad: franchise, money, role counts against the rules, and every player's points. */
+/**
+ * One team's squad: franchise, money, role counts against the rules, every player's points, and
+ * the players it released for Auction 2 (with what came back).
+ */
 export function SquadCard({ data, team, row, highlight }: { data: CricketLeaguePayload; team: ViewTeam; row?: StandingRow; highlight?: boolean }) {
   const idx = indexView(data);
+  const released = (data.releases ?? []).filter((r) => r.teamId === team.id);
   const rules = data.config.squadRules;
   const scoreById = new Map((row?.players ?? []).map((p) => [p.playerId, p]));
   const squad = data.players
@@ -86,6 +90,19 @@ export function SquadCard({ data, team, row, highlight }: { data: CricketLeagueP
             );
           })}
         </ul>
+      )}
+      {released.length > 0 && (
+        <div className="mt-3 border-t border-white/5 pt-2 text-xs">
+          <div className="mb-1 font-semibold uppercase tracking-wider text-gray-400">Released for Auction 2</div>
+          <ul className="space-y-0.5">
+            {released.map((r) => (
+              <li key={r.playerId} className="flex justify-between gap-2 text-gray-300">
+                <span>{idx.player.get(r.playerId)?.name ?? "—"}</span>
+                <span className="text-gray-400">{formatLakhs(r.refund)} back</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </Card>
   );

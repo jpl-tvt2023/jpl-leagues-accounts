@@ -238,6 +238,27 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
     bought", with the releases and refunds beside them (`financeRows`).
   - *Reset* deletes every release and puts `refunded` back to 0; a retained player released in
     Auction 2 comes back to his team as retained.
+  - *Console.* Once the main auction is complete, the Auction tab offers **+ Auction 2** (or says why
+    it can't yet — `setup.auction2Blocked`), which opens `SessionSettingsForm` with the timers and
+    the release fields: releases per team, the refund %, and an optional deadline in the admin's
+    local time (empty: releases close at the start). The pending card lists each team's marks with
+    their refunds, and has **Close releases now** (admin action `close-releases`: confirm them as
+    they stand, ahead of the deadline) and **Edit settings** (the release fields lock once
+    confirmed). Deleting it after confirmation warns that players and refunds go back.
+  - *In the rooms.* While Auction 2 is pending the team room shows its release settings, the
+    team's own **release panel** (`ReleasePanel`: its squad with **Release** and **Keep** on each
+    player, what each cost and what releasing him gives back — "₹2 Cr back (50% of ₹4 Cr)" —, "n of
+    N marked", and the window: a countdown to the deadline, "close when the auction starts", or
+    confirmed), then everyone's confirmed releases ("Released for Auction 2") and the main auction's
+    results. The host room's **release overview** (`ReleaseOverview`, fed by the admin poll's
+    `auction2`) has every team's squad and marks, which the admin can change for any team, and
+    Close releases now. The host room's sales corrections come in groups, each with its own `final`
+    flag: during Auction 2 its own sales (correctable) and the main auction's (final). The wording
+    is in `release-view.ts` (pure).
+  - *Elsewhere.* The squads page lists each team's players released for Auction 2 with what came
+    back (the league view's `releases`: confirmed only); Finance adds a Released column; the Backup
+    tab names the two new triggers; the rules page has an Auction 2 section and the help page an
+    answer, when there is one, and "Can I change my squad?" mentions it either way.
 - **No franchises.** In a league without a franchise auction (every Simple league) the session is
   just "Auction" (`sessionLabel`; Auction 2 is "Auction 2" in either format), the snapshot's
   `franchises` list is empty, and the pages, the console tabs and the help page leave franchises and
@@ -272,8 +293,8 @@ Laid out like the FPL auction console, with its sections in its order (`admin/[l
 | Backup | Download a backup, take one now, restore from a file or a saved snapshot | `CricketBackupTab`, `backup.ts`, `api/admin/[slug]/cricket/{backup,backups,backups/[id],restore}` |
 | Scoring | Tournament data status (fixtures, playoffs, scored), link to the data, standings | — |
 | Carry-over | **Simple leagues only.** Bring in teams, purses left and retained players from a league already running; top-up; reserved teams (see below) | `CricketCarryOverTab`, `GET/POST api/admin/[slug]/cricket/carry-over`, `carry-over.ts` |
-| Auction | Sessions with their settings (timers; RTM in a league with released players) at creation and until the start, the nomination order (before the start), the live lot, corrections | `CricketAuctionAdmin`, `SessionSettingsForm` |
-| Finance | Per team: opening purse, retained players (not charged), players bought (including those since released in Auction 2), franchise, penalty redemptions, spent, release refunds, purse left — flagged unless spent + purse − refunds is the opening purse | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
+| Auction | Sessions with their settings (timers; RTM in a league with released players; Auction 2's releases) at creation and until the start, the nomination order (before the start), Auction 2's marks and Close releases now, the live lot, corrections | `CricketAuctionAdmin`, `SessionSettingsForm` |
+| Finance | Per team: opening purse, retained players (not charged), players bought (including those since released in Auction 2), franchise, penalty redemptions, spent, released (count and refunds, when any), purse left — flagged unless spent + purse − refunds is the opening purse | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
 | Settings | League settings, Mark complete / Reopen (a carried league shows a note in place of the purse) | `CricketSettingsForm` |
 | Feedback | League feedback (shared with FPL) | `../FeedbackTab` |
 
@@ -365,7 +386,7 @@ Pure and computed on demand — no gameweeks and no processing step:
 
 `league.ts` builds the **league view** every cricket page renders (teams named after their franchise,
 standings with per-player and per-fixture breakdown, the pool with owners, fixtures, auction sessions)
-and caches it under `crk:league:v4:{leagueId}:d{dataVersion}:s{stateVersion}` (`cache.ts`, its own Redis
+and caches it under `crk:league:v5:{leagueId}:d{dataVersion}:s{stateVersion}` (`cache.ts`, its own Redis
 client). Uploads bump `data_version`; sales, settings and session changes bump `state_version` — so old
 entries are simply never read again.
 

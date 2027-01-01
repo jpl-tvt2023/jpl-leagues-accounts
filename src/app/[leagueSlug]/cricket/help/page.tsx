@@ -5,12 +5,19 @@ import { useLeague } from "@/lib/league-context";
 import { CricketShell } from "../_components/CricketShell";
 import { useCricketLeague } from "../_components/useCricketLeague";
 
+type Auction2Settings = { maxReleases: number; refundPercent: number } | null;
+
+/** What a release gives back, in words: "the full price you paid", "50% of what you paid". */
+function backText(percent: number): string {
+  return percent === 100 ? "the full price you paid" : `${percent}% of what you paid`;
+}
+
 /**
  * The league's FAQs: franchise answers only where the league has a franchise auction, the
- * retained-players answer only in a league carried on from a previous season, and the Right to
- * Match answer only when its auction gives RTM cards.
+ * retained-players answer only in a league carried on from a previous season, the Right to Match
+ * answer only when its auction gives RTM cards, and the Auction 2 answer only when there is one.
  */
-function faqs(franchises: boolean, carried: boolean, rtm: boolean): Array<{ q: string; a: string }> {
+function faqs(franchises: boolean, carried: boolean, rtm: boolean, auction2: Auction2Settings): Array<{ q: string; a: string }> {
   return [
     {
       q: "How do I build my squad?",
@@ -52,9 +59,19 @@ function faqs(franchises: boolean, carried: boolean, rtm: boolean): Array<{ q: s
           },
         ]
       : []),
+    ...(auction2
+      ? [
+          {
+            q: "What is Auction 2?",
+            a: `One more player auction before the season's first match, for players who are ruled out or won't play. Until it starts (or the release deadline, if your admin set one), you can mark ${auction2.maxReleases === 0 ? "no players — this one is for the players nobody owns" : `up to ${auction2.maxReleases} of your players for release on the Auction page; each gives back ${backText(auction2.refundPercent)} and goes back into the pool, where anyone can buy him — you included`}. Nobody else sees your marks until the releases are confirmed.`,
+          },
+        ]
+      : []),
     {
       q: "Can I change my squad after the auction?",
-      a: `No. Once the ${franchises ? "player " : ""}auction ends, squads are final for the whole tournament.`,
+      a: auction2
+        ? "Only in Auction 2 (above): release the players you don't want, then buy replacements. Once Auction 2 ends, squads are final for the whole tournament."
+        : `Not on your own. Once the ${franchises ? "player " : ""}auction ends, squads are final for the whole tournament — unless your admin runs Auction 2 before the first match, where each team may release a few players for a refund and buy replacements.`,
     },
   ];
 }
@@ -63,7 +80,12 @@ export default function CricketHelpPage() {
   const { league } = useLeague();
   const { data } = useCricketLeague(league.slug);
   const [open, setOpen] = useState<number | null>(0);
-  const FAQS = faqs(data?.config.franchiseAuctionEnabled ?? false, !!data?.config.carriedOverAt, !!data?.auctionSessions.some((s) => s.type === "player" && s.rtm));
+  const FAQS = faqs(
+    data?.config.franchiseAuctionEnabled ?? false,
+    !!data?.config.carriedOverAt,
+    !!data?.auctionSessions.some((s) => s.type === "player" && s.rtm),
+    data?.auctionSessions.find((s) => s.round === 2)?.releases ?? null,
+  );
   return (
     <CricketShell currentPage="help" title="Help">
       <div className="space-y-2">

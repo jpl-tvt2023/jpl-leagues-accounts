@@ -4,15 +4,23 @@ import { useEffect, useRef, useState } from "react";
 
 interface Snapshot {
   id: string;
-  trigger: "manual" | "player-auction-complete" | "carry-over";
+  trigger: "manual" | "player-auction-complete" | "carry-over" | "auction-2-releases" | "auction-2-complete";
   createdAt: string;
   squads: number;
   retained: number;
   franchises: number;
+  /** Players released in Auction 2 (confirmed). */
+  released?: number;
 }
 
 const BTN = "rounded-lg border border-white/15 px-4 py-2 text-sm font-semibold text-gray-200 hover:bg-white/10 disabled:opacity-50";
-const TRIGGER: Record<Snapshot["trigger"], string> = { manual: "Taken by hand", "player-auction-complete": "Auction completed", "carry-over": "Squads brought in (carry-over)" };
+const TRIGGER: Record<Snapshot["trigger"], string> = {
+  manual: "Taken by hand",
+  "player-auction-complete": "Auction completed",
+  "carry-over": "Squads brought in (carry-over)",
+  "auction-2-releases": "Auction 2 releases confirmed",
+  "auction-2-complete": "Auction 2 completed",
+};
 
 /**
  * Backup, as in the FPL console: download the league's auction state, keep snapshots, restore one.
@@ -115,7 +123,7 @@ export function CricketBackupTab({
           <a href={`/api/admin/${leagueId}/cricket/backup`} className="rounded-lg bg-yellow-500 px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-yellow-400">
             Download Backup (.zip)
           </a>
-          <button type="button" disabled={busy} onClick={takeNow} className={BTN} title="Keeps a snapshot in the database. One is also kept automatically when the player auction completes.">
+          <button type="button" disabled={busy} onClick={takeNow} className={BTN} title="Keeps a snapshot in the database. One is also kept automatically when an auction completes.">
             Take backup now
           </button>
           <button type="button" disabled={busy} onClick={() => fileInput.current?.click()} className={BTN}>
@@ -127,7 +135,10 @@ export function CricketBackupTab({
 
       <section className="rounded-2xl border border-white/10 bg-white/5 p-6">
         <h3 className="text-sm font-semibold text-white">Saved snapshots</h3>
-        <p className="mt-1 text-xs text-gray-500">Kept when taken by hand, and automatically when the player auction completes (squads are final then).</p>
+        <p className="mt-1 text-xs text-gray-500">
+          Kept when taken by hand, and automatically: when the player auction completes, after squads are brought in, and for Auction 2 when its releases are
+          confirmed and when it completes.
+        </p>
         {snapshots === null ? (
           <p className="mt-3 text-sm text-gray-400">Loading…</p>
         ) : snapshots.length === 0 ? (
@@ -140,6 +151,7 @@ export function CricketBackupTab({
                   {new Date(s.createdAt).toLocaleString("en-IN")} · <span className="text-gray-400">{TRIGGER[s.trigger]}</span> · {s.squads} squad players
                   {s.retained > 0 && ` (${s.retained} retained)`}
                   {franchiseEnabled && `, ${s.franchises} franchises`}
+                  {!!s.released && `, ${s.released} released in Auction 2`}
                 </span>
                 <span className="flex gap-3">
                   <a href={`/api/admin/${leagueId}/cricket/backups/${s.id}`} className="text-green-300 hover:underline">
