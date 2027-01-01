@@ -16,7 +16,8 @@ There are two formats (`sport = "cricket"`), in the create wizard's order:
 
 Both run on the same engine, tables and pages: managers build squads of real players in live
 auctions, every squad player scores their fantasy points from every match, and the highest total
-wins. No captains, no transfers, no gameweeks. Both use the cricket green (`format-palette.ts`; the
+wins. No captains, no transfers, no gameweeks — though either format may run one **Auction 2**
+before the first match, to release players and buy replacements (below). Both use the cricket green (`format-palette.ts`; the
 badge reads SCA or CCA), and labels come from the registry (`formatCaps(format).label`).
 
 ## Data: tournaments and uploads
@@ -104,13 +105,18 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
 | `data.ts` | Loads the pool (cached per data version) and league state; eligibility checks |
 | `engine.ts` | Turns, lots, bids, sales (`sellLot`), RTM moves, timeouts, `tick` |
 | `rtm.ts` | Pure: RTM (Right to Match) — when it's offered, each phase's move, cards counted |
-| `session-options.ts` | Pure: a session's own settings (RTM, and timers on an edit) checked |
+| `rounds.ts` | Pure: session order, when sales are final, Auction 2's rules (when, releases, refunds) |
+| `releases.ts` | Auction 2's releases on the database: marking, confirming, deleting Auction 2 |
+| `session-options.ts` | Pure: a session's own settings (RTM, Auction 2's releases, and timers on an edit) checked |
 | `actions.ts` | Sessions, corrections, reset, redemption, wishlists, simulator |
 | `snapshot.ts` | The room's state as one JSON payload |
 
-- **Order.** Franchise session (if enabled) → player session. One of each; no mini-auctions. The admin
-  creates, schedules, starts, pauses/resumes and completes them (league admins and the superadmin).
-  Nothing starts by itself: at the scheduled time the host presses Start.
+- **Order.** The main auction (round 1): the franchise session (if enabled) → the player session, one
+  of each. Then, optionally, **Auction 2** (round 2, below) before the season's first match. The
+  admin creates, schedules, starts, pauses/resumes and completes them (league admins and the
+  superadmin). Nothing starts by itself: at the scheduled time the host presses Start. Everything
+  that lists sessions sorts them with `sessionOrder` (round, franchise before player, creation, id —
+  times are whole seconds, so the simulator's two sessions tie).
 - **Nomination order.** Until a session starts, the admin can set the order its teams nominate in
   (the Auction tab; `set-order` with every team once, or `null` to go back to random). It is kept in
   the session's `ring_order` and used at the start if it still names every team exactly once
@@ -129,8 +135,9 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
   nominated with them as opening bidder; none affordable → the turn is skipped.
 - **Player auction.** A lot opens at the player's base price with the nominator as first bidder. On a
   missed turn the first affordable, allowed wishlist player is nominated; otherwise the team gets a
-  penalty slot (one fewer squad slot), which it can redeem for the league's price until the player
-  auction ends. A penalty slot **lowers the squad target** when it pushes the cap below the minimum
+  penalty slot (one fewer squad slot), which it can redeem for the league's price until the last
+  player auction ends — the main one, or Auction 2 once there is one (`penaltyRedeemOpen`; Auction 2
+  reopens redemption, and a missed turn there costs a slot too). A penalty slot **lowers the squad target** when it pushes the cap below the minimum
   (`squadTarget` in `rules.ts`): an "exactly 15" squad with one open penalty is complete at 14, so
   the reserve rule and the short-squad check on completing both use the smaller number.
 - **RTM (Right to Match, IPL 2025 style).** In a player session with RTM cards, when bidding on a
@@ -186,9 +193,55 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
     when the player auction gives cards.
   - A team can't redeem a penalty slot while it leads the open lot or holds its player's right: the
     money is promised.
+- **Auction 2 (release and replace).** One more player auction, for players ruled out or who don't
+  turn up: each team may first release up to N of its players for a refund, then everyone buys in an
+  ordinary player auction (no RTM). Simple and Classic leagues alike; one per league (a partial unique
+  index, `round = 2`, closes a double create). `rounds.ts` has the rules, `releases.ts` the writes.
+  - *When.* It can be created once the main player auction has completed, and created or started
+    only **before the season's first match** (the earliest fixture's start; with no fixtures, no
+    limit). Squads never change once matches are played — scoring has no time windows — so once the
+    first match begins it can't start, its releases can't be marked or confirmed, and the admin
+    deletes it instead. `auction2Block` gives the reason (the admin GET's `setup.auction2Blocked`).
+  - *Settings* (`create { type: "player", round: 2, … }`, `update` until the start; checked by
+    `parseAuction2Settings`): **releases per team** (`maxReleases`, 0 to the squad size, default 2;
+    never below what a team has already marked), the **refund** (`releaseRefundPercent`, 0–100% of
+    the price paid, default 100, rounded down to whole lakhs — a retained player refunds that share of
+    his carry-over price, ₹0 if none was recorded), and an optional **release deadline**
+    (`releasesCloseAt`: in the future, no later than the scheduled start, before the first match).
+    The release settings lock once the releases are confirmed; the timers don't until the start.
+  - *Marking.* A team marks (or cancels) its own players — `GET/POST /api/cricket/auction/releases
+    { league, playerId, mark }` — and an admin can for any team (admin action `release { teamId,
+    playerId, mark }`). Marks are `cricket_releases` rows (`pending`), checked in one write
+    transaction against the session as it is then (the window, the squad, the limit); repeats change
+    nothing. They are **private**: only the team and the console see them — the room's snapshot is
+    public (the stream needs no sign-in), so it only has the settings (`current.releases`).
+  - *Confirming.* At the deadline, or at the start if that comes first, `confirmReleasesTx` claims
+    the confirmation (a CAS on `releases_confirmed_at IS NULL`), deletes each marked player's squad
+    row (so every squad reader is unchanged: he is simply unowned again), stores his refund at the
+    session's % at that moment with the price and where he came from (`source_session_id`,
+    `source_lot_id`), and adds the refunds to each team's `purse` and `refunded`. The start does this
+    in the same transaction as its own compare-and-swap. Nothing runs on a timer: `confirmDueReleases`
+    confirms a passed deadline from the reads that show squads or purses — the room's state and
+    stream, the admin auction, finance and teams GETs, the league view's route, the home dashboard —
+    best-effort (a collision leaves it to the next read). Afterwards a `releases-confirmed` turn event
+    and an `auction-2-releases` backup.
+  - *Buying.* Released players are back in the pool: anyone may buy them, **including the team that
+    released them**. Auction 2's sales can be undone or moved until it completes; the main auction's
+    are final from the moment its player auction completed (`salesFinal`). Completing it keeps an
+    `auction-2-complete` backup, and short squads need `force`, as in the main auction.
+  - *Deleting it* before the start puts everything back (`deleteAuction2`): each confirmed release's
+    player returns to his team with the session and lot he came from, and each team's refunds come
+    off its purse and `refunded` — refused when a team's purse no longer covers them (it has spent
+    part of them, e.g. on a penalty redemption). Pending marks go with it.
+  - *Money.* A release doesn't undo the spending — the player was bought. So `spent + purse −
+    refunded` is the opening purse, and Finance counts a released bought player among "players
+    bought", with the releases and refunds beside them (`financeRows`).
+  - *Reset* deletes every release and puts `refunded` back to 0; a retained player released in
+    Auction 2 comes back to his team as retained.
 - **No franchises.** In a league without a franchise auction (every Simple league) the session is
-  just "Auction" (`sessionLabel`), the snapshot's `franchises` list is empty, and the pages, the
-  console tabs and the help page leave franchises and synergy out.
+  just "Auction" (`sessionLabel`; Auction 2 is "Auction 2" in either format), the snapshot's
+  `franchises` list is empty, and the pages, the console tabs and the help page leave franchises and
+  synergy out.
 - **Concurrency.** Every connected room's SSE stream (`/api/cricket/auction/stream`) runs `tick` every
   2s, as do state reads. Like the FPL engine, every turn move is a compare-and-swap on the state the
   caller saw, and "lot sold + purchase + purse + pause" and "claim window + open lot" each commit in one
@@ -204,8 +257,9 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
   move a sale to another team (at the same or a new price: the old owner is refunded, the new one is
   charged and must be able to take it exactly as if buying — squad rules, one franchise each, reserve
   rule; not while a lot is open), give a team a make-up turn, reset the whole auction. Undo and move
-  stop once the player auction completes — squads are final. Completing the player auction with short
-  squads needs `force`. The superadmin can **simulate** both auctions instantly for rehearsals and tests.
+  stop for the main auction's sales once its player auction completes, and for Auction 2's once it
+  completes (`salesFinal`). Completing a player auction with short squads needs `force`. The
+  superadmin can **simulate** the main auction instantly for rehearsals and tests.
 
 ## League console (`/admin/[slug]/cricket`)
 
@@ -219,7 +273,7 @@ Laid out like the FPL auction console, with its sections in its order (`admin/[l
 | Scoring | Tournament data status (fixtures, playoffs, scored), link to the data, standings | — |
 | Carry-over | **Simple leagues only.** Bring in teams, purses left and retained players from a league already running; top-up; reserved teams (see below) | `CricketCarryOverTab`, `GET/POST api/admin/[slug]/cricket/carry-over`, `carry-over.ts` |
 | Auction | Sessions with their settings (timers; RTM in a league with released players) at creation and until the start, the nomination order (before the start), the live lot, corrections | `CricketAuctionAdmin`, `SessionSettingsForm` |
-| Finance | Per team: opening purse, retained players (not charged), players bought, franchise, penalty redemptions, spent, purse left — flagged if they don't add up to the opening purse | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
+| Finance | Per team: opening purse, retained players (not charged), players bought (including those since released in Auction 2), franchise, penalty redemptions, spent, release refunds, purse left — flagged unless spent + purse − refunds is the opening purse | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
 | Settings | League settings, Mark complete / Reopen (a carried league shows a note in place of the purse) | `CricketSettingsForm` |
 | Feedback | League feedback (shared with FPL) | `../FeedbackTab` |
 
@@ -230,7 +284,8 @@ the FPL team routes (add, delete, bulk upload, edit) refuse cricket leagues (`re
 state as one JSON payload: team names and purses, squads, franchises, penalties and sessions, with
 players and franchises recorded by **code** so a backup survives tournament re-uploads. The download
 is a zip of `backup.json` plus readable sheets. Snapshots are stored when taken by hand and
-automatically when the player auction completes. **Restore** (typed-slug confirmation) first checks
+automatically: when the player auction completes, after a carry-over, and for Auction 2 when its
+releases are confirmed and when it completes (`auction-2-releases`, `auction-2-complete`). **Restore** (typed-slug confirmation) first checks
 everything — the backup is this league's, every team, player and franchise still exists, no session is
 running — and writes nothing if any check fails; otherwise one batch wipes the auction state, recreates
 the sessions (an active one comes back paused) and writes one sold lot per purchase, so undo, move and
@@ -243,8 +298,14 @@ auction still to run. Version 1 backups still restore, as a league with no carry
 Backups are **version 3** since RTM: they add the league's RTM rights (`rtmRights`, by player code;
 `rtm-rights.xlsx` in the zip when there are any), each session's RTM settings, and each purchase's
 RTM record (`wonVia`, `rtmTeamId`, `rtmMatched` — what cards are counted from; the squads sheet
-gains a `right_to_match` column). Every field v3 adds is optional on restore; a version 1 or 2
-backup predates RTM and restores with no rights, RTM off and no cards used.
+gains a `right_to_match` column). Version 3 also carries Auction 2: each session's `id`, `round`
+and release settings, the session each purchase was made in (`squads[].sessionId`; the squads sheet's
+`bought_in`), each team's `refunded`, and the releases — pending and confirmed, with their price,
+refund and source session (`releases.xlsx` when there are any). Restore maps purchases and releases to
+the restored sessions **by that id** (a released player's old lot isn't restored, so deleting Auction
+2 afterwards puts him back without one). Every field v3 adds is optional on restore; a version 1 or
+2 backup predates RTM and Auction 2 and restores as the main auction alone, with no rights, RTM off,
+no cards used and nothing released.
 
 ## Carry-over (a league moved in mid-cycle)
 
@@ -304,7 +365,7 @@ Pure and computed on demand — no gameweeks and no processing step:
 
 `league.ts` builds the **league view** every cricket page renders (teams named after their franchise,
 standings with per-player and per-fixture breakdown, the pool with owners, fixtures, auction sessions)
-and caches it under `crk:league:v2:{leagueId}:d{dataVersion}:s{stateVersion}` (`cache.ts`, its own Redis
+and caches it under `crk:league:v4:{leagueId}:d{dataVersion}:s{stateVersion}` (`cache.ts`, its own Redis
 client). Uploads bump `data_version`; sales, settings and session changes bump `state_version` — so old
 entries are simply never read again.
 

@@ -19,6 +19,7 @@ import {
 import { CONTINENTAL_FORMAT } from "@/lib/format-palette";
 import { isCricketFormat } from "@/lib/sports/registry";
 import { getLeagueView } from "@/lib/sports/cricket/league";
+import { confirmDueReleases as confirmDueCricketReleases } from "@/lib/sports/cricket/auction/releases";
 import { needsSetup, hasPlayerSlots } from "@/lib/membership";
 import { computeLeagueStageStandings } from "@/lib/sports/fpl/standings/league-stage";
 import { resolveSubmissionWindow } from "@/lib/sports/fpl/gameweeks/window";
@@ -269,6 +270,8 @@ async function auctionStatus(
 
 /** Classic Cricket Auction: from the league view the cricket pages use (cached per data version). */
 async function cricketStatus(card: MyLeagueCard, teamId: string): Promise<CricketStatus | null> {
+  // Auction 2's deadline may have passed (its refunds change the purse). Best-effort: the next read retries.
+  await confirmDueCricketReleases(card.leagueId).catch(() => false);
   const view = await getLeagueView(card.leagueId);
   if (!view) return null;
   const row = view.standings.rows.find((r) => r.teamId === teamId);
@@ -284,9 +287,9 @@ async function cricketStatus(card: MyLeagueCard, teamId: string): Promise<Cricke
     squadSize: team?.squadSize ?? 0,
     franchiseCode: team?.franchise?.code ?? null,
     auction: live
-      ? { state: "live", type: live.type, at: null }
+      ? { state: "live", type: live.type, round: live.round ?? 1, at: null }
       : next
-        ? { state: "scheduled", type: next.type, at: next.scheduledAt }
+        ? { state: "scheduled", type: next.type, round: next.round ?? 1, at: next.scheduledAt }
         : null,
   };
 }

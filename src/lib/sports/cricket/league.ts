@@ -29,6 +29,7 @@ import { computeCricketStandings, type Standings } from "./scoring";
 import { cacheGet, cacheSet, leagueViewKey } from "./cache";
 import { playoffMatchesByTeam, playoffState, type PlayoffState } from "./match-counts";
 import { rtmOn, type RtmCardUse } from "./auction/rtm";
+import { sortSessions } from "./auction/rounds";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -140,6 +141,8 @@ export interface ViewPlayer {
   price: number | null;
   /** Brought in by the carry-over import rather than bought in this league's auction. */
   retained: boolean;
+  /** The auction session he was bought in (the main auction or Auction 2); null if unowned or retained. */
+  sessionId: string | null;
 }
 
 export interface ViewFixture {
@@ -166,12 +169,14 @@ export interface LeagueView extends CricketLeagueInfo {
   fixtures: ViewFixture[];
   standings: Standings;
   /**
-   * Auction sessions, oldest first, with their RTM settings (null without RTM). Session changes bump
-   * the state version, so this stays fresh.
+   * Auction sessions in the order they run — the main auction (round 1), then Auction 2 (round 2) —
+   * with their RTM settings (null without RTM). Session changes bump the state version, so this
+   * stays fresh.
    */
   auctionSessions: Array<{
     id: string;
     type: "franchise" | "player";
+    round: number;
     status: "pending" | "active" | "paused" | "completed";
     scheduledAt: string | null;
     completedAt: string | null;
@@ -301,6 +306,7 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
           ownerTeamId: s?.teamId ?? null,
           price: s?.price ?? null,
           retained: s?.acquiredVia === "retained",
+          sessionId: s?.sessionId ?? null,
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name)),
@@ -320,11 +326,10 @@ async function buildLeagueView(info: CricketLeagueInfo): Promise<LeagueView> {
       }))
       .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.series.localeCompare(b.series) || a.fixtureNo - b.fixtureNo),
     standings,
-    auctionSessions: sessions
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-      .map((s) => ({
+    auctionSessions: sortSessions(sessions).map((s) => ({
         id: s.id,
         type: s.type,
+        round: s.round,
         status: s.status,
         scheduledAt: s.scheduledAt?.toISOString() ?? null,
         completedAt: s.completedAt?.toISOString() ?? null,

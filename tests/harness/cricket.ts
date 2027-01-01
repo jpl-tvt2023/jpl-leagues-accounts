@@ -136,12 +136,21 @@ export async function uploadCricketSheet(request: APIRequestContext, tournamentI
   return c.body;
 }
 
-/** A tournament with the whole mini dataset loaded (no points). */
-export async function seedMiniTournament(request: APIRequestContext, name: string): Promise<{ id: string; slug: string }> {
+/**
+ * The mini fixtures one a day from `from`'s date (India time) at 19:30 IST — for a season still to
+ * come. MINI_CRICKET's own dates (April 2026) are past, and Auction 2 runs only before the first match.
+ */
+export function miniFixturesFrom(from: Date): Row[] {
+  const IST_MS = (5 * 60 + 30) * 60 * 1000;
+  return MINI_CRICKET.fixtures.map((f, i) => ({ ...f, start_time_ist: `${new Date(from.getTime() + IST_MS + i * 86_400_000).toISOString().slice(0, 10)} 19:30` }));
+}
+
+/** A tournament with the whole mini dataset loaded (no points); `fixturesFrom` dates its fixtures from then on. */
+export async function seedMiniTournament(request: APIRequestContext, name: string, opts: { fixturesFrom?: Date } = {}): Promise<{ id: string; slug: string }> {
   const t = await createCricketTournament(request, name);
   await uploadCricketSheet(request, t.id, "teams", MINI_CRICKET.teams);
   await uploadCricketSheet(request, t.id, "players", MINI_CRICKET.players);
-  await uploadCricketSheet(request, t.id, "fixtures", MINI_CRICKET.fixtures);
+  await uploadCricketSheet(request, t.id, "fixtures", opts.fixturesFrom ? miniFixturesFrom(opts.fixturesFrom) : MINI_CRICKET.fixtures);
   return t;
 }
 
@@ -233,11 +242,14 @@ export async function commitCarryOver(request: APIRequestContext, slug: string, 
 /** The parts of the auction room's snapshot (GET /api/cricket/auction/state) the specs read. */
 export type CricketAuctionSnapshot = {
   myTeamId: string | null;
-  sessions: Array<{ id: string; type: "franchise" | "player"; status: string; ring: string[]; orderPlanned: boolean }>;
+  sessions: Array<{ id: string; type: "franchise" | "player"; round: number; status: string; ring: string[]; orderPlanned: boolean }>;
   current: null | {
     sessionId: string;
     type: "franchise" | "player";
+    round: number;
     status: string;
+    /** Auction 2's release settings (never the marks); null for any other session. */
+    releases: null | { maxReleases: number; refundPercent: number; closeAt: string | null; confirmedAt: string | null };
     orderPlanned: boolean;
     nominatorTeamId: string | null;
     nominationDeadline: string | null;

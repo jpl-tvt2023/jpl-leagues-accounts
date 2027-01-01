@@ -11,8 +11,11 @@ import { SessionSettingsForm, type SessionSettingsValues } from "./SessionSettin
 
 type AdminState = AuctionSnapshot & {
   short: Array<{ teamId: string; name: string; needed: number }>;
-  /** For new sessions: players with a Right to Match (RTM needs one), and the league's timers. */
-  setup: { rtmRights: number; bidTimerSeconds: number; nominationTimeoutSeconds: number };
+  /**
+   * For new sessions: players with a Right to Match (RTM needs one), the league's timers, the most
+   * releases per team (the squad size), the first match, and why Auction 2 can't be created now.
+   */
+  setup: { rtmRights: number; bidTimerSeconds: number; nominationTimeoutSeconds: number; squadMax: number; firstMatchAt: string | null; auction2Blocked: string | null };
 };
 
 type AdminSession = AdminState["sessions"][number];
@@ -206,11 +209,12 @@ export function CricketAuctionAdmin({
   const cur = state.current;
   const hostRoom = `/admin/${leagueId}/cricket/auction`;
   const hasFranchise = state.sessions.some((s) => s.type === "franchise");
-  const hasPlayer = state.sessions.some((s) => s.type === "player");
+  const hasPlayer = state.sessions.some((s) => s.type === "player" && s.round === 1);
   const started = state.sessions.some((s) => s.status !== "pending");
-  const label = (type: "franchise" | "player") => sessionLabel(type, franchiseEnabled);
-  // RTM is for the player auction, in a league with released players (or to turn it off again).
-  const rtmFields = (type: "franchise" | "player", s?: AdminSession) => type === "player" && (state.setup.rtmRights > 0 || !!s?.rtm);
+  const label = (type: "franchise" | "player", round = 1) => sessionLabel(type, franchiseEnabled, round);
+  // RTM is for the main player auction, in a league with released players (or to turn it off
+  // again); Auction 2 has none.
+  const rtmFields = (type: "franchise" | "player", s?: AdminSession) => type === "player" && (s?.round ?? 1) === 1 && (state.setup.rtmRights > 0 || !!s?.rtm);
   const newValues: SessionSettingsValues = {
     bidTimerSeconds: state.setup.bidTimerSeconds,
     nominationTimeoutSeconds: state.setup.nominationTimeoutSeconds,
@@ -240,13 +244,13 @@ export function CricketAuctionAdmin({
             <li key={s.id} className="rounded-xl border border-white/10 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm text-white">
-                  <span className="font-semibold">{label(s.type)}</span> · {s.status}
+                  <span className="font-semibold">{label(s.type, s.round)}</span> · {s.status}
                   {s.scheduledAt && <span className="text-gray-400"> · {formatIst(new Date(s.scheduledAt))} IST</span>}
                 </span>
                 <span className="flex flex-wrap gap-2">
                   {s.status === "pending" && (
                     <>
-                      <button type="button" disabled={busy} className={primary} onClick={() => act({ action: "start", sessionId: s.id }, `Start the ${label(s.type).toLowerCase()} now?`)}>
+                      <button type="button" disabled={busy} className={primary} onClick={() => act({ action: "start", sessionId: s.id }, `Start the ${label(s.type, s.round).toLowerCase()} now?`)}>
                         Start
                       </button>
                       <button type="button" disabled={busy} className={btn} onClick={() => setForm({ edit: s.id })}>
@@ -271,7 +275,7 @@ export function CricketAuctionAdmin({
                     </button>
                   )}
                   {(s.status === "active" || s.status === "paused") && (
-                    <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "complete", sessionId: s.id }, `Finish the ${label(s.type).toLowerCase()}?`)}>
+                    <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "complete", sessionId: s.id }, `Finish the ${label(s.type, s.round).toLowerCase()}?`)}>
                       Complete
                     </button>
                   )}
@@ -286,7 +290,7 @@ export function CricketAuctionAdmin({
               {s.status === "pending" && form && "edit" in form && form.edit === s.id && (
                 <SessionSettingsForm
                   key={s.id}
-                  title={`${label(s.type)} settings`}
+                  title={`${label(s.type, s.round)} settings`}
                   initial={valuesOf(s)}
                   rtm={rtmFields(s.type, s)}
                   busy={busy}
@@ -342,7 +346,7 @@ export function CricketAuctionAdmin({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-semibold text-white">
-                Live: {label(cur.type)} · {cur.status}
+                Live: {label(cur.type, cur.round)} · {cur.status}
               </h2>
               <p className="mt-1 text-sm text-gray-300">
                 {cur.lot

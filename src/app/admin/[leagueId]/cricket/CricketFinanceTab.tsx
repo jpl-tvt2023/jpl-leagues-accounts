@@ -59,7 +59,8 @@ export function CricketFinanceTab({ leagueId, franchiseEnabled }: { leagueId: st
           </thead>
           <tbody>
             {data.rows.map((f) => {
-              const adds = total(f) === f.spent && f.spent + f.purse === f.openingPurse;
+              // Auction 2's refunds came back into the purse without undoing the spending.
+              const adds = total(f) === f.spent && f.spent + f.purse - f.refunded === f.openingPurse && f.released.refund === f.refunded;
               return (
                 <tr key={f.teamId} className="border-b border-white/5">
                   <td className="px-4 py-3 font-semibold text-white">{f.name}</td>

@@ -1,14 +1,22 @@
 /**
  * GET  /api/admin/[leagueId]/cricket/auction — the room snapshot plus admin extras (turn events,
- *      squads still short of the minimum), the league's slug and name, and `setup` for new sessions:
+ *      squads still short of the minimum), the league's slug and name, `setup` for new sessions:
  *      { rtmRights (how many players carry a Right to Match — RTM needs at least one),
- *        bidTimerSeconds, nominationTimeoutSeconds (the league's defaults) }.
+ *        bidTimerSeconds, nominationTimeoutSeconds (the league's defaults), squadMax (the most
+ *        releases per team), firstMatchAt (ISO; null before fixtures), auction2Blocked (why
+ *        Auction 2 can't be created now, or null) },
+ *      and `auction2`: { auction2 (its release window, or null), releases (every team's marks and
+ *      confirmed releases) } — the console's view; the room's snapshot never has the marks.
  *      ?extras=1 — only { league, sessionId, events, short }: no snapshot, no clock tick (the host
  *      room polls this; its live state comes from the room's stream).
  * POST /api/admin/[leagueId]/cricket/auction — { action, … }:
- *        create { type, scheduledAt?, bidTimerSeconds?, nominationTimeoutSeconds?, intermissionSeconds?,
- *          rtmCards?, rtmFinalRaise?, rtmSeconds?, rtmRaiseSeconds?, rtmCardUse?: "win" | "match" }
- *        update { sessionId, …the same timers and RTM fields } (before the start; fields left out stay)
+ *        create { type, round?: 1 | 2, scheduledAt?, bidTimerSeconds?, nominationTimeoutSeconds?,
+ *          intermissionSeconds?, rtmCards?, rtmFinalRaise?, rtmSeconds?, rtmRaiseSeconds?,
+ *          rtmCardUse?: "win" | "match", and for Auction 2 (round 2, a player session):
+ *          maxReleases?, releaseRefundPercent?, releasesCloseAt?: ISO | null }
+ *        update { sessionId, …the same timers, RTM and release fields } (before the start — the
+ *          release fields until the releases are confirmed; fields left out stay)
+ *        release { teamId, playerId, mark: boolean } — mark (or cancel) a team's release for Auction 2
  *        schedule { sessionId, scheduledAt } · delete { sessionId } · start / pause / resume { sessionId }
  *        set-order { sessionId, teamIds: string[] | null } (before the start: every team once, or
  *          null for an order drawn at random at the start)
@@ -27,11 +35,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthorizedLeagueId } from "@/lib/league-auth";
 import { isSuperAdmin } from "@/lib/privilege";
-import { asc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db, cricketAuctionSessions } from "@/lib/db";
 import { buildAuctionSnapshot, pickCurrent } from "@/lib/sports/cricket/auction/snapshot";
 import { decideRtm, getSession, nominateLot, tick } from "@/lib/sports/cricket/auction/engine";
 import { parseRtmDecision } from "@/lib/sports/cricket/auction/rtm";
+import { auction2Block, sortSessions } from "@/lib/sports/cricket/auction/rounds";
+import { firstMatchAt, releasesView, setRelease } from "@/lib/sports/cricket/auction/releases";
 import {
   cancelOpenLot,
   completeSession,
@@ -55,7 +65,7 @@ import {
   updatePendingSession,
 } from "@/lib/sports/cricket/auction/actions";
 import { requireCricketLeague } from "@/lib/sports/cricket/admin";
-import { errorResponse } from "@/lib/sports/cricket/http";
+import { errorResponse, sessionUserId } from "@/lib/sports/cricket/http";
 
 export async function GET(request: NextRequest) {
   const leagueId = await getAuthorizedLeagueId(request);
@@ -64,7 +74,7 @@ export async function GET(request: NextRequest) {
     const info = await requireCricketLeague(leagueId);
     const league = { slug: info.league.slug, name: info.league.name, format: info.league.format };
     if (request.nextUrl.searchParams.get("extras") === "1") {
-      const sessions = await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, info.league.id)).orderBy(asc(cricketAuctionSessions.createdAt));
+      const sessions = sortSessions(await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, info.league.id)));
       const current = pickCurrent(sessions);
       const [events, short] = await Promise.all([current ? recentTurnEvents(current.id) : Promise.resolve([]), shortSquads(leagueId)]);
       return NextResponse.json({ league, sessionId: current?.id ?? null, events, short }, { headers: { "Cache-Control": "no-store" } });
@@ -79,13 +89,23 @@ export async function GET(request: NextRequest) {
         console.warn("cricket admin auction: tick skipped:", err instanceof Error ? err.message : err);
       }
     }
-    const [events, short, rtmRights] = await Promise.all([
+    const [events, short, rtmRights, firstMatch, auction2, sessions] = await Promise.all([
       snap?.current ? recentTurnEvents(snap.current.sessionId) : Promise.resolve([]),
       shortSquads(leagueId),
       rtmRightsCount(info.league.id),
+      firstMatchAt(info.tournament.id),
+      releasesView(info.league.id, null),
+      db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, info.league.id)),
     ]);
-    const setup = { rtmRights, bidTimerSeconds: info.config.bidTimerSeconds, nominationTimeoutSeconds: info.config.nominationTimeoutSeconds };
-    return NextResponse.json({ ...snap, league, events, short, setup }, { headers: { "Cache-Control": "no-store" } });
+    const setup = {
+      rtmRights,
+      bidTimerSeconds: info.config.bidTimerSeconds,
+      nominationTimeoutSeconds: info.config.nominationTimeoutSeconds,
+      squadMax: info.config.squadRules.maxSize,
+      firstMatchAt: firstMatch?.toISOString() ?? null,
+      auction2Blocked: auction2Block("create", { sessions, firstMatchAt: firstMatch, now: new Date() }),
+    };
+    return NextResponse.json({ ...snap, league, events, short, setup, auction2 }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return errorResponse(err, "cricket admin auction GET");
   }
@@ -108,6 +128,7 @@ export async function POST(request: NextRequest) {
     switch (b.action) {
       case "create":
         if (b.type !== "franchise" && b.type !== "player") return NextResponse.json({ error: "type must be franchise or player" }, { status: 400 });
+        if (b.round !== undefined && b.round !== 1 && b.round !== 2) return NextResponse.json({ error: "round must be 1 (the main auction) or 2 (Auction 2)" }, { status: 400 });
         if (b.intermissionSeconds !== undefined && !(Number.isInteger(b.intermissionSeconds) && (b.intermissionSeconds as number) >= 0 && (b.intermissionSeconds as number) <= 60)) {
           return NextResponse.json({ error: "intermissionSeconds must be a whole number from 0 to 60" }, { status: 400 });
         }
@@ -116,9 +137,15 @@ export async function POST(request: NextRequest) {
           bidTimerSeconds: typeof b.bidTimerSeconds === "number" ? b.bidTimerSeconds : undefined,
           nominationTimeoutSeconds: typeof b.nominationTimeoutSeconds === "number" ? b.nominationTimeoutSeconds : undefined,
           intermissionSeconds: typeof b.intermissionSeconds === "number" ? b.intermissionSeconds : undefined,
-          rtm: b,
+          round: b.round === 2 ? 2 : 1,
+          body: b,
         });
         break;
+      case "release": {
+        if (typeof b.playerId !== "number" || typeof b.mark !== "boolean") return NextResponse.json({ error: "Say which player (playerId) and whether to release him (mark: true or false)" }, { status: 400 });
+        result = await setRelease(leagueId, str(b.teamId), b.playerId, b.mark, { userId: await sessionUserId(request), actor: "admin" });
+        break;
+      }
       case "update":
         result = await updatePendingSession(leagueId, sessionId, b);
         break;

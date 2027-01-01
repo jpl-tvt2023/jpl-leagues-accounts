@@ -32,9 +32,9 @@ import { sessionLabel } from "@/components/cricket/view-helpers";
 
 const secondsUntil = (iso: string | null, at: number) => (iso ? Math.max(0, Math.ceil((new Date(iso).getTime() - at) / 1000)) : 0);
 
-/** The league view's results for a session type, as FinalResults cards (chips for players). */
-function resultCards(view: LeagueView, type: "franchise" | "player", myTeamId: string | null): ResultTeam[] {
-  return cricketFinalResults(view, type).map((t) => ({
+/** The league view's results for a session, as FinalResults cards (chips for players). */
+function resultCards(view: LeagueView, session: { id: string; type: "franchise" | "player"; round?: number }, myTeamId: string | null): ResultTeam[] {
+  return cricketFinalResults(view, session).map((t) => ({
     ...t,
     isMe: t.id === myTeamId,
     items: t.items.map((i) => ({ ...i, chip: <PlayerChips role={i.role} teamCode={i.teamCode} overseas={i.overseas} /> })),
@@ -172,7 +172,7 @@ export default function CricketAuctionRoomPage() {
           <RoomHeader
             theme={theme}
             status={cur.status}
-            title={sessionLabel(cur.type, state.franchiseEnabled)}
+            title={sessionLabel(cur.type, state.franchiseEnabled, cur.round)}
             titleAs="h1"
             subtitle={cur.soldCount > 0 ? `${cur.soldCount} sold` : undefined}
             live={running ? connected : null}
@@ -190,7 +190,7 @@ export default function CricketAuctionRoomPage() {
           {cur.status === "pending" && (
             <>
               <div className="mb-4 rounded-2xl border border-green-500/30 bg-gradient-to-br from-green-500/10 to-slate-900/40 p-6 text-center backdrop-blur">
-                <div className="mb-2 text-[11px] uppercase tracking-widest text-green-300">{sessionLabel(cur.type, state.franchiseEnabled)} scheduled</div>
+                <div className="mb-2 text-[11px] uppercase tracking-widest text-green-300">{sessionLabel(cur.type, state.franchiseEnabled, cur.round)} scheduled</div>
                 {cur.scheduledAt ? (
                   <>
                     <ScheduledCountdown scheduledAt={cur.scheduledAt} now={now} />
@@ -214,11 +214,13 @@ export default function CricketAuctionRoomPage() {
                   <span>{state.teams.length} teams</span>
                 </div>
               </div>
-              {cur.type === "player" && franchiseDone && view && <FinalResults theme={theme} title="Franchise auction results" teams={resultCards(view, "franchise", myTeamId)} formatMoney={formatLakhs} />}
+              {cur.type === "player" && franchiseDone && view && (
+                <FinalResults theme={theme} title="Franchise auction results" teams={resultCards(view, { id: "", type: "franchise" }, myTeamId)} formatMoney={formatLakhs} />
+              )}
             </>
           )}
 
-          {cur.status === "completed" && view && <FinalResults theme={theme} teams={resultCards(view, cur.type, myTeamId)} formatMoney={formatLakhs} />}
+          {cur.status === "completed" && view && <FinalResults theme={theme} teams={resultCards(view, { id: cur.sessionId, type: cur.type, round: cur.round }, myTeamId)} formatMoney={formatLakhs} />}
 
           {running && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">

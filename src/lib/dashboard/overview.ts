@@ -82,8 +82,8 @@ export interface CricketStatus {
   purse: number;
   squadSize: number;
   franchiseCode: string | null;
-  /** A live (active/paused) auction session, or the next pending one. */
-  auction: { state: "live" | "scheduled"; type: "franchise" | "player"; at: string | null } | null;
+  /** A live (active/paused) auction session, or the next pending one. `round` 2 is Auction 2. */
+  auction: { state: "live" | "scheduled"; type: "franchise" | "player"; round: number; at: string | null } | null;
 }
 
 export type LeagueStatus = H2hStatus | AuctionStatus | ClassicStatus | CricketStatus;
@@ -231,11 +231,11 @@ function todosFor(card: MyLeagueCard, now: Date): TodoItem[] {
     }
     if (s?.kind === "cricket" && s.auction) {
       const href = `/${card.slug}/cricket/auction`;
-      const what = s.auction.type === "franchise" ? "franchise auction" : "player auction";
+      const what = (s.auction.round ?? 1) === 2 ? "Auction 2" : s.auction.type === "franchise" ? "The franchise auction" : "The player auction";
       if (s.auction.state === "live") {
-        items.push({ ...base, id: id("auction-live"), kind: "auction-live", text: `The ${what} is live`, href, dueAt: null, urgent: true });
+        items.push({ ...base, id: id("auction-live"), kind: "auction-live", text: `${what} is live`, href, dueAt: null, urgent: true });
       } else if (s.auction.at && Date.parse(s.auction.at) > now.getTime() && Date.parse(s.auction.at) - now.getTime() <= AUCTION_SOON_MS) {
-        items.push({ ...base, id: id("auction-soon"), kind: "auction-soon", text: `The ${what} is coming up`, href, dueAt: s.auction.at, urgent: false });
+        items.push({ ...base, id: id("auction-soon"), kind: "auction-soon", text: `${what} is coming up`, href, dueAt: s.auction.at, urgent: false });
       }
     }
   }

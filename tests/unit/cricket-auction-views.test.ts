@@ -133,12 +133,12 @@ test("final results: players per team with prices and purse left; or the franchi
     ],
   } as unknown as Parameters<typeof cricketFinalResults>[0];
 
-  const players = cricketFinalResults(view, "player");
+  const players = cricketFinalResults(view, { id: "main", type: "player" });
   assert.deepEqual(players.map((t) => [t.id, t.countLabel, t.purseLeft]), [["a", "0 players", 5], ["b", "1 player", 100]]);
   assert.deepEqual(players[1].items, [{ id: "7", name: "Virat Kohli", price: 1950, role: "BAT", teamCode: "RCB", overseas: false }]);
   assert.equal(players[1].note, "Rahul · owns Royal Challengers");
 
-  const franchises = cricketFinalResults(view, "franchise");
+  const franchises = cricketFinalResults(view, { id: "fr", type: "franchise" });
   assert.deepEqual(franchises.map((t) => [t.name, t.countLabel, t.items.map((i) => [i.name, i.price])]), [
     ["Afshaan", "No franchise", []],
     ["Rahul", "Franchise", [["Royal Challengers", 900]]],
@@ -155,16 +155,39 @@ test("final results: retained (carry-over) players aren't 'bought' — only note
       { id: 3, name: "Devon Conway", teamId: 1, role: "BAT", overseas: true, ownerTeamId: "a", price: 100, retained: false },
     ],
   } as unknown as Parameters<typeof cricketFinalResults>[0];
-  const [team] = cricketFinalResults(view, "player");
+  const [team] = cricketFinalResults(view, { id: "main", type: "player" });
   assert.equal(team.countLabel, "1 player");
   assert.deepEqual(team.items.map((i) => i.name), ["Devon Conway"]);
   assert.equal(team.note, "+2 retained");
+});
+
+test("final results: each session lists what was bought in it — Auction 2's notes the main auction's", () => {
+  const view = {
+    realTeams: [{ id: 1, code: "CSK" }],
+    teams: [{ id: "a", name: "Afshaan XI", ownName: "Afshaan XI", purse: 120, franchise: null }],
+    players: [
+      { id: 1, name: "MS Dhoni", teamId: 1, role: "WK", overseas: false, ownerTeamId: "a", price: 0, retained: true, sessionId: null },
+      { id: 2, name: "Ravindra Jadeja", teamId: 1, role: "AR", overseas: false, ownerTeamId: "a", price: 300, retained: false, sessionId: "main" },
+      { id: 3, name: "Devon Conway", teamId: 1, role: "BAT", overseas: true, ownerTeamId: "a", price: 100, retained: false, sessionId: "a2" },
+      // Bought back in Auction 2 after being released: his new price.
+      { id: 4, name: "Shivam Dube", teamId: 1, role: "AR", overseas: false, ownerTeamId: "a", price: 60, retained: false, sessionId: "a2" },
+    ],
+  } as unknown as Parameters<typeof cricketFinalResults>[0];
+  const [main] = cricketFinalResults(view, { id: "main", type: "player", round: 1 });
+  assert.deepEqual(main.items.map((i) => [i.name, i.price]), [["Ravindra Jadeja", 300]]);
+  assert.equal(main.note, "+1 retained");
+  const [second] = cricketFinalResults(view, { id: "a2", type: "player", round: 2 });
+  assert.deepEqual(second.items.map((i) => [i.name, i.price]), [["Devon Conway", 100], ["Shivam Dube", 60]]);
+  assert.equal(second.countLabel, "2 players");
+  assert.equal(second.note, "+1 from the main auction · +1 retained");
 });
 
 test("labels: a league without franchises has just 'the auction'; squad sizes show the target", () => {
   assert.equal(sessionLabel("player", false), "Auction");
   assert.equal(sessionLabel("player", true), "Player auction");
   assert.equal(sessionLabel("franchise", true), "Franchise auction");
+  assert.equal(sessionLabel("player", false, 2), "Auction 2");
+  assert.equal(sessionLabel("player", true, 2), "Auction 2");
   assert.deepEqual(squadSizeText(3, { minSize: 4, maxSize: 4 }, 0), { text: "3 / 4", complete: false });
   assert.deepEqual(squadSizeText(3, { minSize: 4, maxSize: 4 }, 1), { text: "3 / 3", complete: true });
   assert.deepEqual(squadSizeText(12, { minSize: 15, maxSize: 18 }, 1), { text: "12 / 15–17", complete: false });

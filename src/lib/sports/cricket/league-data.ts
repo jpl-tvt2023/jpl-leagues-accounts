@@ -13,6 +13,7 @@ import {
   cricketSquadPlayers,
   cricketFranchiseOwnership,
   cricketRtmRights,
+  cricketReleases,
   cricketTeamPenalties,
   cricketBackups,
 } from "@/lib/db";
@@ -32,6 +33,7 @@ export async function deleteCricketLeagueData(tx: Tx, leagueId: string): Promise
   await tx.delete(cricketWishlists).where(eq(cricketWishlists.leagueId, leagueId));
   await tx.delete(cricketSquadPlayers).where(eq(cricketSquadPlayers.leagueId, leagueId));
   await tx.delete(cricketRtmRights).where(eq(cricketRtmRights.leagueId, leagueId));
+  await tx.delete(cricketReleases).where(eq(cricketReleases.leagueId, leagueId));
   await tx.delete(cricketFranchiseOwnership).where(eq(cricketFranchiseOwnership.leagueId, leagueId));
   await tx.delete(cricketTeamPenalties).where(eq(cricketTeamPenalties.leagueId, leagueId));
   await tx.delete(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, leagueId));

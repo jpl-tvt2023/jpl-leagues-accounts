@@ -21,6 +21,7 @@ import {
   cricketFranchiseOwnership,
   cricketTeams,
   cricketTeamPenalties,
+  cricketReleases,
 } from "@/lib/db";
 import { bumpStateVersion, loadCricketLeague, type CricketLeagueInfo } from "./league";
 import { openingPurse, validateCricketSettings, type CricketLeagueSettings } from "./league-settings";
@@ -216,34 +217,41 @@ export interface FinanceRow {
   name: string;
   purse: number;
   spent: number;
+  /** Release refunds credited to the purse (Auction 2). */
+  refunded: number;
   /** What the team started this league's auction with (see `openingPurse`). */
   openingPurse: number;
   /** Purse left brought in by the carry-over import; null for a team that started on the league purse. */
   carriedPurse: number | null;
-  /** Bought in this league's auction (charged to the purse). */
+  /** Bought in this league's auctions (charged to the purse), including players since released in Auction 2. */
   players: { count: number; spent: number };
-  /** Retained from the old league (carry-over): their old prices, for the record — not charged. */
+  /** Retained from the old league (carry-over), still in the squad: their old prices, for the record — not charged. */
   retained: { count: number; value: number };
+  /** Released in Auction 2 (bought or retained): how many, and the refunds they gave back. */
+  released: { count: number; refund: number };
   franchise: { name: string; price: number } | null;
   penalties: { incurred: number; redeemed: number; redemptionSpent: number; open: number };
 }
 
 /**
- * Where each team's money went: players bought, its franchise and penalty redemptions. `spent` is
- * the team's running total; the parts should add up to it, and `spent + purse` to the opening purse
- * (the console flags any team where they don't). Retained players are listed apart: they came with
- * the team and cost this purse nothing.
+ * Where each team's money went: players bought, its franchise and penalty redemptions, and what
+ * Auction 2's releases gave back. `spent` is the team's running total; the parts should add up to
+ * it, the refunds to `refunded`, and `spent + purse − refunded` to the opening purse (the console
+ * flags any team where they don't). A released player still counts as bought — that money was
+ * spent; his refund is what came back. Retained players are listed apart: they came with the team
+ * and cost this purse nothing.
  */
 export async function financeRows(leagueId: string): Promise<{ startingPurse: number; carryOver: { topUp: number } | null; rows: FinanceRow[] }> {
   const info = await requireCricketLeague(leagueId);
   const lid = info.league.id;
-  const [teamRows, squads, franchises, penalties] = await Promise.all([
+  const [teamRows, squads, franchises, penalties, releases] = await Promise.all([
     db
       .select({
         id: teams.id,
         name: teams.name,
         purse: cricketTeamState.purse,
         spent: cricketTeamState.spent,
+        refunded: cricketTeamState.refunded,
         penaltySlots: cricketTeamState.penaltySlots,
         carriedPurse: cricketTeamState.carriedPurse,
       })
@@ -266,10 +274,30 @@ export async function financeRows(leagueId: string): Promise<{ startingPurse: nu
       .innerJoin(cricketTeams, eq(cricketTeams.id, cricketFranchiseOwnership.cricketTeamId))
       .where(eq(cricketFranchiseOwnership.leagueId, lid)),
     db.select().from(cricketTeamPenalties).where(eq(cricketTeamPenalties.leagueId, lid)),
+    db
+      .select({
+        teamId: cricketReleases.teamId,
+        via: cricketReleases.acquiredVia,
+        n: count(),
+        price: sql<number>`coalesce(sum(${cricketReleases.price}), 0)`,
+        refund: sql<number>`coalesce(sum(${cricketReleases.refund}), 0)`,
+      })
+      .from(cricketReleases)
+      .where(and(eq(cricketReleases.leagueId, lid), eq(cricketReleases.status, "confirmed")))
+      .groupBy(cricketReleases.teamId, cricketReleases.acquiredVia),
   ]);
   const part = (teamId: string, via: "auction" | "retained") => {
     const s = squads.find((x) => x.teamId === teamId && x.via === via);
     return s ? { count: s.n, total: Number(s.total) } : { count: 0, total: 0 };
+  };
+  const releasedOf = (teamId: string) => {
+    const mine = releases.filter((r) => r.teamId === teamId);
+    const bought = mine.find((r) => r.via === "auction");
+    return {
+      count: mine.reduce((n, r) => n + r.n, 0),
+      refund: mine.reduce((n, r) => n + Number(r.refund), 0),
+      bought: { count: bought?.n ?? 0, price: Number(bought?.price ?? 0) },
+    };
   };
   const franchiseOf = new Map(franchises.map((f) => [f.teamId, { name: f.name, price: f.price }]));
   const rows = teamRows.map((t) => {
@@ -277,15 +305,18 @@ export async function financeRows(leagueId: string): Promise<{ startingPurse: nu
     const redeemed = mine.filter((p) => p.redeemedAt);
     const bought = part(t.id, "auction");
     const kept = part(t.id, "retained");
+    const released = releasedOf(t.id);
     return {
       teamId: t.id,
       name: t.name,
       purse: t.purse,
       spent: t.spent,
+      refunded: t.refunded,
       openingPurse: openingPurse(t.carriedPurse, info.config),
       carriedPurse: t.carriedPurse,
-      players: { count: bought.count, spent: bought.total },
+      players: { count: bought.count + released.bought.count, spent: bought.total + released.bought.price },
       retained: { count: kept.count, value: kept.total },
+      released: { count: released.count, refund: released.refund },
       franchise: franchiseOf.get(t.id) ?? null,
       penalties: {
         incurred: mine.length,

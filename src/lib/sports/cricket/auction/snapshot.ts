@@ -1,13 +1,14 @@
 /**
- * The auction room's state as one JSON snapshot: sessions, the current session's turn and open lot
- * (with its bids so far), each team's purse, squad make-up and how much it may bid on the lot,
- * franchises with their current opening price, recent sales, and — during the pause after a turn —
- * what that turn came to. With RTM on: the settings, who holds each player's Right to Match, each
- * team's cards left, and the open lot's RTM state. The SSE stream sends it whenever it changes; the
- * room renders only this.
+ * The auction room's state as one JSON snapshot: sessions (in the order they run), the current
+ * session's turn and open lot (with its bids so far), each team's purse, squad make-up and how much
+ * it may bid on the lot, franchises with their current opening price, recent sales, and — during the
+ * pause after a turn — what that turn came to. With RTM on: the settings, who holds each player's
+ * Right to Match, each team's cards left, and the open lot's RTM state. Auction 2's release settings
+ * are here; its pending marks never are — this snapshot is public (the stream needs no sign-in). The
+ * SSE stream sends it whenever it changes; the room renders only this.
  */
 
-import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, cricketAuctionSessions, cricketAuctionLots, cricketAuctionBidLogs, cricketAuctionTurnEvents, type CricketAuctionSession, type CricketRole } from "@/lib/db";
 import { nextMinBid, squadCap } from "./rules";
 import { checkFranchisePurchase, checkPlayerPurchase, franchiseOpening, loadAuctionData, maxBidFor, rtmCardsLeftFor } from "./data";
@@ -16,6 +17,8 @@ import { orderForStart } from "./turns";
 import { recentSales } from "./actions";
 import { pickPauseOutcome, TURN_OUTCOME_EVENTS, type PauseOutcome } from "./outcome";
 import { rtmOn, type RtmCardUse, type RtmPhase } from "./rtm";
+import { sortSessions } from "./rounds";
+import { confirmDueReleases } from "./releases";
 
 export type { PauseOutcome } from "./outcome";
 
@@ -58,6 +61,23 @@ function rtmSettings(s: CricketAuctionSession): SnapshotRtmSettings | null {
   return rtmOn(s) ? { cards: s.rtmCards, finalRaise: s.rtmFinalRaise, seconds: s.rtmSeconds, raiseSeconds: s.rtmRaiseSeconds, cardUse: s.rtmCardUse } : null;
 }
 
+/** Auction 2's release settings (null for any other session): the marks themselves are private. */
+export interface SnapshotReleaseSettings {
+  maxReleases: number;
+  /** % of the price paid that a release gives back. */
+  refundPercent: number;
+  /** The release deadline; null = releases close when the auction starts. */
+  closeAt: string | null;
+  /** When the releases were confirmed; null until then. */
+  confirmedAt: string | null;
+}
+
+function releaseSettings(s: CricketAuctionSession): SnapshotReleaseSettings | null {
+  return s.round === 2
+    ? { maxReleases: s.maxReleases, refundPercent: s.releaseRefundPercent, closeAt: s.releasesCloseAt?.toISOString() ?? null, confirmedAt: s.releasesConfirmedAt?.toISOString() ?? null }
+    : null;
+}
+
 export interface SnapshotLot {
   id: string;
   kind: "player" | "franchise";
@@ -81,9 +101,12 @@ export interface AuctionSnapshot {
   leagueId: string;
   /** False in a league with no franchise auction (every Simple league): `franchises` is then empty. */
   franchiseEnabled: boolean;
+  /** In the order they run: the main auction (round 1), then Auction 2 (round 2). */
   sessions: Array<{
     id: string;
     type: "franchise" | "player";
+    /** 1 = the main auction; 2 = Auction 2. */
+    round: number;
     status: "pending" | "active" | "paused" | "completed";
     scheduledAt: string | null;
     startedAt: string | null;
@@ -96,10 +119,12 @@ export interface AuctionSnapshot {
     nominationTimeoutSeconds: number;
     intermissionSeconds: number;
     rtm: SnapshotRtmSettings | null;
+    releases: SnapshotReleaseSettings | null;
   }>;
   current: null | {
     sessionId: string;
     type: "franchise" | "player";
+    round: number;
     status: "pending" | "active" | "paused" | "completed";
     /** As `sessions[].ring`: before the start, the planned order or []. */
     ring: string[];
@@ -122,6 +147,8 @@ export interface AuctionSnapshot {
     soldCount: number;
     /** RTM settings; null when this session has no RTM. */
     rtm: SnapshotRtmSettings | null;
+    /** Auction 2's release settings; null for any other session. */
+    releases: SnapshotReleaseSettings | null;
     lot: SnapshotLot | null;
     /** During the pause after a turn: what that turn came to (a sale, or a missed turn). */
     lastOutcome: PauseOutcome | null;
@@ -162,11 +189,26 @@ export function pickCurrent<T extends { status: string }>(sessions: T[]): T | nu
   );
 }
 
+/** The league's sessions, in the order they run. */
+async function loadSessions(leagueId: string): Promise<CricketAuctionSession[]> {
+  return sortSessions(await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, leagueId)));
+}
+
 export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSnapshot | null> {
-  const data = await loadAuctionData(leagueId);
-  if (!data) return null;
-  const lid = data.info.league.id;
-  const sessions = await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, lid)).orderBy(asc(cricketAuctionSessions.createdAt));
+  const loaded = await loadAuctionData(leagueId);
+  if (!loaded) return null;
+  const lid = loaded.info.league.id;
+  const loadedSessions = await loadSessions(lid);
+  // Auction 2's deadline passed since the last read: confirm its releases first (best-effort — a
+  // colliding write just leaves it to the next read), then read the squads and purses again.
+  let confirmed = false;
+  try {
+    confirmed = await confirmDueReleases(lid, loadedSessions);
+  } catch (err) {
+    console.warn("cricket auction snapshot: confirming releases skipped:", err instanceof Error ? err.message : err);
+  }
+  const data = confirmed ? ((await loadAuctionData(lid)) ?? loaded) : loaded;
+  const sessions = confirmed ? await loadSessions(lid) : loadedSessions;
   const current = pickCurrent(sessions);
   const lot = current ? await getOpenLot(current.id) : null;
   const [sold] = current
@@ -208,6 +250,7 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
       return {
         id: s.id,
         type: s.type,
+        round: s.round,
         status: s.status,
         scheduledAt: s.scheduledAt?.toISOString() ?? null,
         startedAt: s.startedAt?.toISOString() ?? null,
@@ -218,11 +261,13 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
         nominationTimeoutSeconds: s.nominationTimeoutSeconds,
         intermissionSeconds: s.intermissionSeconds,
         rtm: rtmSettings(s),
+        releases: releaseSettings(s),
       };
     }),
     current: current && {
       sessionId: current.id,
       type: current.type,
+      round: current.round,
       status: current.status,
       ring,
       orderPlanned: current.status === "pending" && ring.length > 0,
@@ -239,6 +284,7 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
       pausedAt: current.pausedAt?.toISOString() ?? null,
       soldCount: sold.n,
       rtm,
+      releases: releaseSettings(current),
       lastOutcome,
       lot: lot && {
         id: lot.id,

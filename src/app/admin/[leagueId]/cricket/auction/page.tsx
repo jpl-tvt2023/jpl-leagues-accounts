@@ -136,8 +136,8 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
   }, [saleKey, reloadView]);
   const penalties = state?.teams.reduce((s, t) => s + t.penaltySlots, 0) ?? 0;
   const feedPayload = useCricketFeed(slug, cur ? `${cur.sessionId}:${cur.soldCount}:${state?.sales[0]?.lotId ?? ""}:${penalties}:${cur.status}` : null);
-  // The franchise auction's sales stay correctable during the player auction.
-  const otherSession = state?.sessions.find((s) => s.type === "franchise" && s.id !== cur?.sessionId && s.status === "completed") ?? null;
+  // The franchise auction's sales stay correctable during the (main) player auction.
+  const otherSession = cur?.round === 1 ? (state?.sessions.find((s) => s.type === "franchise" && s.id !== cur?.sessionId && s.status === "completed") ?? null) : null;
   const otherFeed = useCricketFeed(slug, otherSession ? `${otherSession.id}:${state?.sales[0]?.lotId ?? ""}` : null, otherSession?.id);
 
   /** Run an admin action; true if it went through. Completing with short squads offers to force it. */
@@ -204,9 +204,10 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
     cur.status === "active" && !lot && !cur.intermissionUntil && !cur.nominationDeadline &&
     (cur.type === "franchise" ? state.teams.every((t) => t.franchiseId !== null) : state.teams.every((t) => t.squadSize >= t.cap));
   const feed = buildCricketFeed(feedPayload, lot, { nameOf, ownNameOf, money: formatLakhs });
-  const playerFinal = state.sessions.some((s) => s.type === "player" && s.status === "completed");
+  // The main auction's sales are final once its player auction completes; Auction 2's once it does.
+  const playerFinal = cur.round === 2 ? cur.status === "completed" : state.sessions.some((s) => s.type === "player" && s.round === 1 && s.status === "completed");
   const soldOnly = (f: typeof feedPayload) => (f?.lots ?? []).filter((l) => l.status === "sold");
-  const label = sessionLabel(cur.type, state.franchiseEnabled);
+  const label = sessionLabel(cur.type, state.franchiseEnabled, cur.round);
 
   const controls = (
     <div className="flex flex-wrap gap-2">
@@ -275,7 +276,10 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
       {cur.status === "completed" && view && (
         <FinalResults
           theme={theme}
-          teams={cricketFinalResults(view, cur.type).map((t) => ({ ...t, items: t.items.map((i) => ({ ...i, chip: <PlayerChips role={i.role} teamCode={i.teamCode} overseas={i.overseas} /> })) }))}
+          teams={cricketFinalResults(view, { id: cur.sessionId, type: cur.type, round: cur.round }).map((t) => ({
+            ...t,
+            items: t.items.map((i) => ({ ...i, chip: <PlayerChips role={i.role} teamCode={i.teamCode} overseas={i.overseas} /> })),
+          }))}
           formatMoney={formatLakhs}
         />
       )}

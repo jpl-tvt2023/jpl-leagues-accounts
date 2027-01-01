@@ -14,7 +14,8 @@ import { cachedGet, cachedSet } from "@/lib/redis";
 const TTL_SECONDS = 3600;
 
 export function leagueViewKey(leagueId: string, dataVersion: number, stateVersion: number): string {
-  return `crk:league:v3:${leagueId}:d${dataVersion}:s${stateVersion}`;
+  // v4: the view's sessions carry their round, and its players the session they were bought in (Auction 2).
+  return `crk:league:v4:${leagueId}:d${dataVersion}:s${stateVersion}`;
 }
 
 export async function cacheGet<T>(key: string): Promise<T | null> {

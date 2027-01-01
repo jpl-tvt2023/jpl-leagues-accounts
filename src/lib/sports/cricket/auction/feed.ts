@@ -10,6 +10,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, cricketAuctionSessions, cricketAuctionLots, cricketAuctionBidLogs, cricketAuctionTurnEvents } from "@/lib/db";
 import { loadCricketLeague } from "../league";
 import { pickCurrent } from "./snapshot";
+import { sortSessions } from "./rounds";
 
 /** Turn events that belong in the room's feed. */
 export const FEED_EVENTS = ["penalised", "skipped", "auto-nominated", "rtm-timeout", "sale-undone", "sale-moved"] as const;
@@ -69,7 +70,7 @@ export async function loadSessionFeed(leagueRef: string, sessionId?: string | nu
   const info = await loadCricketLeague(leagueRef);
   if (!info) return null;
   const lid = info.league.id;
-  const sessions = await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, lid)).orderBy(asc(cricketAuctionSessions.createdAt));
+  const sessions = sortSessions(await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, lid)));
   const session = sessionId ? sessions.find((s) => s.id === sessionId) : pickCurrent(sessions);
   if (!session) return { sessionId: null, lots: [], events: [] };
 

@@ -3,10 +3,12 @@
  * superadmin), corrections, reset, penalty redemption, wishlists, and a simulated auction for
  * rehearsals and tests (superadmin only).
  *
- * Session order: the franchise session (when the league has one) must finish before the player
- * session starts. There are no mini-auctions — once the player session completes, squads are final.
- * A player session may give every team RTM cards (Right to Match, see rtm.ts) in a league whose
- * carry-over brought released players.
+ * Session order (rounds.ts): the main auction's franchise session (when the league has one) must
+ * finish before its player session starts. Once that completes, its sales are final; the admin may
+ * then run one Auction 2 before the season's first match, where teams release players for a refund
+ * (releases.ts) and buy replacements — its own sales are final once it completes. A main player
+ * session may give every team RTM cards (Right to Match, see rtm.ts) in a league whose carry-over
+ * brought released players; Auction 2 has none.
  */
 
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -24,6 +26,7 @@ import {
   cricketTeamPenalties,
   cricketLeagueConfig,
   cricketRtmRights,
+  cricketReleases,
   type CricketAuctionSession,
 } from "@/lib/db";
 import { generateId } from "@/lib/id";
@@ -33,14 +36,30 @@ import { checkFranchisePurchase, checkPlayerPurchase, cheapestUnsoldBase, franch
 import { getOpenLot, getSession, logTurnEvent, parseIdList, type ActionResult } from "./engine";
 import { orderForStart, planSetNominator } from "./turns";
 import { rtmOn } from "./rtm";
-import { parseRtmSettings, parseTimerSettings, rtmSettingsOf, RTM_DEFAULTS } from "./session-options";
+import { auction2Block, auction2Of, penaltyRedeemOpen, salesFinal, sortSessions } from "./rounds";
+import { afterReleasesConfirmed, confirmReleasesTx, deleteAuction2, firstMatchAt, type ReleaseConfirmation } from "./releases";
+import {
+  auction2Defaults,
+  auction2SettingsOf,
+  parseAuction2Settings,
+  parseRtmSettings,
+  parseTimerSettings,
+  rtmSettingsOf,
+  RTM_DEFAULTS,
+  type Auction2Settings,
+} from "./session-options";
 import { saveSnapshot } from "../backup";
 import { openingPurseSql } from "../admin";
 
 const fail = (status: number, error: string) => ({ ok: false as const, status, error });
 
+function isUniqueViolation(err: unknown): boolean {
+  return /UNIQUE constraint failed/i.test(String((err as { cause?: unknown })?.cause ?? "") + String(err));
+}
+
+/** The league's sessions, in the order they run (see sessionOrder). */
 async function leagueSessions(leagueId: string): Promise<CricketAuctionSession[]> {
-  return db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, leagueId)).orderBy(asc(cricketAuctionSessions.createdAt));
+  return sortSessions(await db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, leagueId)));
 }
 
 async function sessionInLeague(leagueId: string, sessionId: string): Promise<CricketAuctionSession | null> {
@@ -71,57 +90,133 @@ export async function rtmRightsCount(leagueId: string): Promise<number> {
 }
 
 /**
- * Create a session. `rtm` holds the request's RTM settings (rtmCards, rtmFinalRaise, rtmSeconds,
- * rtmRaiseSeconds, rtmCardUse); those it leaves out take the defaults, with RTM off.
+ * Create a session: round 1 (the main auction's franchise or player session) or, with `round: 2`,
+ * Auction 2 (a player session; see rounds.ts for when it's allowed). `body` is the request: its RTM
+ * settings (rtmCards, rtmFinalRaise, rtmSeconds, rtmRaiseSeconds, rtmCardUse) and, for Auction 2,
+ * its release settings (maxReleases, releaseRefundPercent, releasesCloseAt); those it leaves out
+ * take the defaults — RTM off, and 2 releases each for the full price with no deadline.
  */
 export async function createSession(
   leagueId: string,
   type: "franchise" | "player",
-  opts: { scheduledAt?: Date | null; bidTimerSeconds?: number; nominationTimeoutSeconds?: number; intermissionSeconds?: number; rtm?: Record<string, unknown> },
+  opts: {
+    scheduledAt?: Date | null;
+    bidTimerSeconds?: number;
+    nominationTimeoutSeconds?: number;
+    intermissionSeconds?: number;
+    round?: 1 | 2;
+    body?: Record<string, unknown>;
+  },
 ): Promise<ActionResult<{ sessionId: string }>> {
   const info = await loadCricketLeague(leagueId);
   if (!info) return fail(404, "Not a cricket league");
+  const round = opts.round ?? 1;
+  const body = opts.body ?? {};
   if (type === "franchise" && !info.config.franchiseAuctionEnabled) return fail(400, "This league has no franchise auction");
+  if (round === 2 && type !== "player") return fail(400, "Auction 2 is a player auction");
   const existing = await leagueSessions(info.league.id);
-  if (existing.some((s) => s.type === type)) return fail(409, `There is already a ${type} auction session`);
-  const rtm = parseRtmSettings(opts.rtm ?? {}, { type, round: 1, rightsCount: await rtmRightsCount(info.league.id), base: RTM_DEFAULTS });
+  const now = new Date();
+  const squadMax = info.config.squadRules.maxSize;
+  let auction2: Auction2Settings | null = null;
+  if (round === 2) {
+    const firstMatch = await firstMatchAt(info.tournament.id);
+    const block = auction2Block("create", { sessions: existing, firstMatchAt: firstMatch, now });
+    if (block) return fail(409, block);
+    const parsed = parseAuction2Settings(body, {
+      round,
+      squadMax,
+      marked: 0,
+      confirmed: false,
+      now,
+      firstMatchAt: firstMatch,
+      scheduledAt: opts.scheduledAt ?? null,
+      base: auction2Defaults(squadMax),
+    });
+    if (!parsed.ok) return fail(400, parsed.error);
+    auction2 = parsed.value;
+  } else {
+    if (existing.some((s) => s.type === type && s.round === 1)) return fail(409, `There is already a ${type} auction session`);
+    const releases = parseAuction2Settings(body, { round, squadMax, marked: 0, confirmed: false, now, firstMatchAt: null, scheduledAt: null, base: auction2Defaults(0) });
+    if (!releases.ok) return fail(400, releases.error);
+  }
+  const rtm = parseRtmSettings(body, { type, round, rightsCount: await rtmRightsCount(info.league.id), base: RTM_DEFAULTS });
   if (!rtm.ok) return fail(400, rtm.error);
   const sessionId = generateId();
-  await db.batch([
-    db.insert(cricketAuctionSessions).values({
-      id: sessionId,
-      leagueId: info.league.id,
-      type,
-      scheduledAt: opts.scheduledAt ?? null,
-      bidTimerSeconds: opts.bidTimerSeconds ?? info.config.bidTimerSeconds,
-      nominationTimeoutSeconds: opts.nominationTimeoutSeconds ?? info.config.nominationTimeoutSeconds,
-      ...(opts.intermissionSeconds !== undefined ? { intermissionSeconds: opts.intermissionSeconds } : {}),
-      ...rtm.value,
-    }),
-    bumpStateVersion(info.league.id),
-  ]);
+  try {
+    await db.batch([
+      db.insert(cricketAuctionSessions).values({
+        id: sessionId,
+        leagueId: info.league.id,
+        type,
+        round,
+        scheduledAt: opts.scheduledAt ?? null,
+        bidTimerSeconds: opts.bidTimerSeconds ?? info.config.bidTimerSeconds,
+        nominationTimeoutSeconds: opts.nominationTimeoutSeconds ?? info.config.nominationTimeoutSeconds,
+        ...(opts.intermissionSeconds !== undefined ? { intermissionSeconds: opts.intermissionSeconds } : {}),
+        ...rtm.value,
+        ...(auction2 ?? {}),
+      }),
+      bumpStateVersion(info.league.id),
+    ]);
+  } catch (err) {
+    // Two creates at once: the one-per-league index lets only the first Auction 2 in.
+    if (round === 2 && isUniqueViolation(err)) return fail(409, "This league already has an Auction 2");
+    throw err;
+  }
   return { ok: true, sessionId };
 }
 
 /**
- * Edit a session that hasn't started: its timers and RTM settings (fields the request leaves out
- * keep their values). A compare-and-swap on "pending", so an edit never lands on a running session.
+ * Edit a session that hasn't started: its timers, its RTM settings and — Auction 2's, until its
+ * releases are confirmed — its release settings (fields the request leaves out keep their values).
+ * A compare-and-swap on "pending", so an edit never lands on a running session; Auction 2's runs in
+ * one write transaction with its marks counted, so "releases per team" can't drop below a mark
+ * made at the same moment.
  */
 export async function updatePendingSession(leagueId: string, sessionId: string, body: Record<string, unknown>): Promise<ActionResult> {
-  const s = await sessionInLeague(leagueId, sessionId);
+  const info = await loadCricketLeague(leagueId);
+  if (!info) return fail(404, "Not a cricket league");
+  const s = await sessionInLeague(info.league.id, sessionId);
   if (!s) return fail(404, "Session not found");
   if (s.status !== "pending") return fail(400, "Only a session that hasn't started can be edited");
   const timers = parseTimerSettings(body, { bidTimerSeconds: s.bidTimerSeconds, nominationTimeoutSeconds: s.nominationTimeoutSeconds, intermissionSeconds: s.intermissionSeconds });
   if (!timers.ok) return fail(400, timers.error);
-  const rtm = parseRtmSettings(body, { type: s.type, round: 1, rightsCount: await rtmRightsCount(leagueId), base: rtmSettingsOf(s) });
+  const rtm = parseRtmSettings(body, { type: s.type, round: s.round, rightsCount: await rtmRightsCount(info.league.id), base: rtmSettingsOf(s) });
   if (!rtm.ok) return fail(400, rtm.error);
-  const res = await db
-    .update(cricketAuctionSessions)
-    .set({ ...timers.value, ...rtm.value })
-    .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending")));
-  if (res.rowsAffected === 0) return fail(400, "Only a session that hasn't started can be edited");
-  await bumpStateVersion(leagueId);
-  await logTurnEvent({ sessionId, leagueId, event: "settings-updated", actor: "admin", detail: { ...timers.value, ...rtm.value } });
+  const firstMatch = s.round === 2 ? await firstMatchAt(info.tournament.id) : null;
+  const notPending = fail(400, "Only a session that hasn't started can be edited");
+
+  const result = await db.transaction(async (tx) => {
+    // The marks as they are now, inside the write lock.
+    const marks = s.round === 2 ? await tx.select({ teamId: cricketReleases.teamId }).from(cricketReleases).where(eq(cricketReleases.sessionId, sessionId)) : [];
+    const perTeam = new Map<string, number>();
+    for (const m of marks) perTeam.set(m.teamId, (perTeam.get(m.teamId) ?? 0) + 1);
+    const [now] = await tx.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.id, sessionId)).limit(1);
+    if (!now || now.status !== "pending") return notPending;
+    const releases = parseAuction2Settings(body, {
+      round: s.round,
+      squadMax: info.config.squadRules.maxSize,
+      marked: Math.max(0, ...perTeam.values()),
+      confirmed: now.releasesConfirmedAt !== null,
+      now: new Date(),
+      firstMatchAt: firstMatch,
+      scheduledAt: now.scheduledAt,
+      base: auction2SettingsOf(now),
+    });
+    if (!releases.ok) return fail(400, releases.error);
+    const res = await tx
+      .update(cricketAuctionSessions)
+      .set({ ...timers.value, ...rtm.value, ...(s.round === 2 ? releases.value : {}) })
+      .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending")));
+    if (res.rowsAffected === 0) return notPending;
+    await tx
+      .update(cricketLeagueConfig)
+      .set({ stateVersion: sql`${cricketLeagueConfig.stateVersion} + 1`, updatedAt: new Date() })
+      .where(eq(cricketLeagueConfig.leagueId, info.league.id));
+    return { ok: true as const, releases: s.round === 2 ? releases.value : null };
+  });
+  if (!result.ok) return result;
+  await logTurnEvent({ sessionId, leagueId: info.league.id, event: "settings-updated", actor: "admin", detail: { ...timers.value, ...rtm.value, ...(result.releases ?? {}) } });
   return { ok: true };
 }
 
@@ -157,6 +252,11 @@ export async function setPlannedOrder(leagueId: string, sessionId: string, teamI
   return { ok: true };
 }
 
+/**
+ * Start a session. Auction 2 starts only before the season's first match, and the start confirms
+ * its releases if the deadline hasn't already — in the same transaction, so it never runs on
+ * squads that still hold released players.
+ */
 export async function startSession(leagueId: string, sessionId: string): Promise<ActionResult> {
   const info = await loadCricketLeague(leagueId);
   if (!info) return fail(404, "Not a cricket league");
@@ -168,22 +268,36 @@ export async function startSession(leagueId: string, sessionId: string): Promise
   if (s.type === "player" && info.config.franchiseAuctionEnabled && !sessions.some((x) => x.type === "franchise" && x.status === "completed")) {
     return fail(409, "Finish the franchise auction before the player auction");
   }
+  if (s.round === 2) {
+    const block = auction2Block("start", { sessions, firstMatchAt: await firstMatchAt(info.tournament.id), now: new Date() });
+    if (block) return fail(409, block);
+  }
   const teamIds = await auctionTeamIds(info.league.id);
   if (teamIds.length < 2) return fail(400, "The league needs at least two teams");
   // The admin's order when it still names every team once; otherwise drawn now.
   const planned = orderForStart(parseIdList(s.ringOrder), teamIds);
   const ring = planned ?? shuffle(teamIds);
-  const res = await db
-    .update(cricketAuctionSessions)
-    .set({ status: "active", ringOrder: JSON.stringify(ring), currentNominatorIndex: 0, nominationDeadline: null, intermissionUntil: null, startedAt: new Date() })
-    // Also pinned to the order read above, so an order saved at the same moment isn't lost.
-    .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending"), eq(cricketAuctionSessions.ringOrder, s.ringOrder)));
-  if (res.rowsAffected === 0) {
-    const now = await sessionInLeague(info.league.id, sessionId);
-    return fail(409, now?.status === "pending" ? "The nomination order just changed — press Start again" : "This session has already started");
+  const now = new Date();
+  const started = await db.transaction(async (tx): Promise<{ confirmed: ReleaseConfirmation | null } | null> => {
+    const res = await tx
+      .update(cricketAuctionSessions)
+      .set({ status: "active", ringOrder: JSON.stringify(ring), currentNominatorIndex: 0, nominationDeadline: null, intermissionUntil: null, startedAt: now })
+      // Also pinned to the order read above, so an order saved at the same moment isn't lost.
+      .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending"), eq(cricketAuctionSessions.ringOrder, s.ringOrder)));
+    if (res.rowsAffected === 0) return null;
+    const confirmed = s.round === 2 ? await confirmReleasesTx(tx, s, now) : null;
+    await tx
+      .update(cricketLeagueConfig)
+      .set({ stateVersion: sql`${cricketLeagueConfig.stateVersion} + 1`, updatedAt: now })
+      .where(eq(cricketLeagueConfig.leagueId, info.league.id));
+    return { confirmed };
+  });
+  if (!started) {
+    const current = await sessionInLeague(info.league.id, sessionId);
+    return fail(409, current?.status === "pending" ? "The nomination order just changed — press Start again" : "This session has already started");
   }
-  await bumpStateVersion(info.league.id);
   await logTurnEvent({ sessionId, leagueId: info.league.id, event: "started", actor: "admin", detail: { ring, planned: planned !== null } });
+  if (started.confirmed) await afterReleasesConfirmed(s, started.confirmed, "start");
   return { ok: true };
 }
 
@@ -244,15 +358,20 @@ export async function completeSession(leagueId: string, sessionId: string, force
     bumpStateVersion(leagueId),
   ]);
   await logTurnEvent({ sessionId, leagueId, event: "completed", actor: "admin", detail: { force } });
-  // Squads are final: keep a snapshot (the Backup tab lists it). Best-effort — completing never fails on it.
+  // Its sales are final: keep a snapshot (the Backup tab lists it). Best-effort — completing never fails on it.
   if (s.type === "player") {
-    await saveSnapshot(leagueId, "player-auction-complete", null).catch((err) => console.error("cricket auto-snapshot failed:", err));
+    await saveSnapshot(leagueId, s.round === 2 ? "auction-2-complete" : "player-auction-complete", null).catch((err) => console.error("cricket auto-snapshot failed:", err));
   }
   return { ok: true };
 }
 
-/** Delete a session that hasn't started. */
+/**
+ * Delete a session that hasn't started. Deleting Auction 2 undoes its confirmed releases (see
+ * deleteAuction2), so the squads and purses are as the main auction left them.
+ */
 export async function deletePendingSession(leagueId: string, sessionId: string): Promise<ActionResult> {
+  const s = await sessionInLeague(leagueId, sessionId);
+  if (s?.round === 2) return deleteAuction2(leagueId, sessionId);
   const res = await db
     .delete(cricketAuctionSessions)
     .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.leagueId, leagueId), eq(cricketAuctionSessions.status, "pending")));
@@ -278,14 +397,15 @@ export async function cancelOpenLot(leagueId: string, sessionId: string): Promis
   return { ok: true };
 }
 
-/** Whether the league's player auction has completed. Squads are then final: no undo, no move. */
-async function squadsFinal(leagueId: string): Promise<boolean> {
-  const [done] = await db
-    .select({ id: cricketAuctionSessions.id })
-    .from(cricketAuctionSessions)
-    .where(and(eq(cricketAuctionSessions.leagueId, leagueId), eq(cricketAuctionSessions.type, "player"), eq(cricketAuctionSessions.status, "completed")))
-    .limit(1);
-  return !!done;
+/**
+ * Why a lot's sale can no longer be undone or moved, or null: the main auction's sales are final
+ * once its player auction completes, Auction 2's once Auction 2 completes (see salesFinal).
+ */
+async function saleFinalReason(leagueId: string, lotSessionId: string): Promise<string | null> {
+  const sessions = await leagueSessions(leagueId);
+  const lotSession = sessions.find((s) => s.id === lotSessionId);
+  if (lotSession && !salesFinal(lotSession, sessions)) return null;
+  return lotSession?.round === 2 ? "Auction 2 is finished; its sales are final" : "The main auction is finished; its sales are final";
 }
 
 function without<K, V>(map: Map<K, V>, key: K): Map<K, V> {
@@ -298,7 +418,8 @@ function without<K, V>(map: Map<K, V>, key: K): Map<K, V> {
 export async function undoSale(leagueId: string, lotId: string): Promise<ActionResult> {
   const [lot] = await db.select().from(cricketAuctionLots).where(and(eq(cricketAuctionLots.id, lotId), eq(cricketAuctionLots.leagueId, leagueId))).limit(1);
   if (!lot || lot.status !== "sold") return fail(400, "That lot wasn't sold");
-  if (await squadsFinal(leagueId)) return fail(409, "The player auction is finished; squads are final");
+  const final = await saleFinalReason(leagueId, lot.sessionId);
+  if (final) return fail(409, final);
   const now = new Date();
   await db.batch([
     lot.lotKind === "player"
@@ -326,7 +447,8 @@ export async function undoSale(leagueId: string, lotId: string): Promise<ActionR
 export async function transferSale(leagueId: string, lotId: string, toTeamId: string, newPrice?: number): Promise<ActionResult> {
   const [lot] = await db.select().from(cricketAuctionLots).where(and(eq(cricketAuctionLots.id, lotId), eq(cricketAuctionLots.leagueId, leagueId))).limit(1);
   if (!lot || lot.status !== "sold") return fail(400, "That lot wasn't sold");
-  if (await squadsFinal(leagueId)) return fail(409, "The player auction is finished; squads are final");
+  const final = await saleFinalReason(leagueId, lot.sessionId);
+  if (final) return fail(409, final);
   const from = lot.currentHighBidderId;
   if (toTeamId === from) return fail(400, "That team already owns it");
   const price = newPrice ?? lot.currentHighBid;
@@ -466,23 +588,40 @@ export async function setNominator(leagueId: string, sessionId: string, target: 
 }
 
 /**
- * Undo the whole auction: sessions, sales, franchises and penalties go; purses go back to their
- * opening purse. Retained players (carry-over) came with the team, not from this auction, so they stay.
+ * Undo the whole auction: sessions, sales, franchises, penalties and Auction 2's releases go; purses
+ * go back to their opening purse. Retained players (carry-over) came with the team, not from this
+ * auction, so they stay — one released in Auction 2 comes back to his team.
  */
 export async function resetAuction(leagueId: string): Promise<ActionResult> {
   const info = await loadCricketLeague(leagueId);
   if (!info) return fail(404, "Not a cricket league");
   const lid = info.league.id;
-  const lotIds = (await db.select({ id: cricketAuctionLots.id }).from(cricketAuctionLots).where(eq(cricketAuctionLots.leagueId, lid))).map((l) => l.id);
+  const [lotRows, releasedRetained] = await Promise.all([
+    db.select({ id: cricketAuctionLots.id }).from(cricketAuctionLots).where(eq(cricketAuctionLots.leagueId, lid)),
+    db
+      .select()
+      .from(cricketReleases)
+      .where(and(eq(cricketReleases.leagueId, lid), eq(cricketReleases.status, "confirmed"), eq(cricketReleases.acquiredVia, "retained"))),
+  ]);
+  const lotIds = lotRows.map((l) => l.id);
+  const now = new Date();
   await db.batch([
     db.delete(cricketSquadPlayers).where(and(eq(cricketSquadPlayers.leagueId, lid), eq(cricketSquadPlayers.acquiredVia, "auction"))),
     ...(lotIds.length ? [db.delete(cricketAuctionBidLogs).where(inArray(cricketAuctionBidLogs.lotId, lotIds))] : []),
     db.delete(cricketFranchiseOwnership).where(eq(cricketFranchiseOwnership.leagueId, lid)),
     db.delete(cricketTeamPenalties).where(eq(cricketTeamPenalties.leagueId, lid)),
     db.delete(cricketAuctionTurnEvents).where(eq(cricketAuctionTurnEvents.leagueId, lid)),
+    db.delete(cricketReleases).where(eq(cricketReleases.leagueId, lid)),
     db.delete(cricketAuctionLots).where(eq(cricketAuctionLots.leagueId, lid)),
     db.delete(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, lid)),
-    db.update(cricketTeamState).set({ purse: openingPurseSql(info.config), spent: 0, penaltySlots: 0, updatedAt: new Date() }).where(eq(cricketTeamState.leagueId, lid)),
+    ...(releasedRetained.length
+      ? [
+          db.insert(cricketSquadPlayers).values(
+            releasedRetained.map((r) => ({ id: generateId(), leagueId: lid, teamId: r.teamId, playerId: r.playerId, price: r.price, sessionId: null, lotId: null, acquiredVia: "retained" as const, acquiredAt: now })),
+          ),
+        ]
+      : []),
+    db.update(cricketTeamState).set({ purse: openingPurseSql(info.config), spent: 0, refunded: 0, penaltySlots: 0, updatedAt: now }).where(eq(cricketTeamState.leagueId, lid)),
     bumpStateVersion(lid),
   ]);
   return { ok: true };
@@ -491,8 +630,9 @@ export async function resetAuction(leagueId: string): Promise<ActionResult> {
 // ─── Team actions ────────────────────────────────────────────────────────────
 
 /**
- * Clear one penalty slot for the league's redeem price, while the player auction is still on — but
- * not while the team leads the open lot or holds its player's Right to Match: the money is promised.
+ * Clear one penalty slot for the league's redeem price, until the last player auction (the main
+ * one, or Auction 2) is over — but not while the team leads the open lot or holds its player's
+ * Right to Match: the money is promised.
  */
 export async function redeemPenalty(leagueId: string, teamId: string): Promise<ActionResult<{ price: number }>> {
   const data = await loadAuctionData(leagueId);
@@ -501,7 +641,7 @@ export async function redeemPenalty(leagueId: string, teamId: string): Promise<A
   if (!team) return fail(403, "You're not on a team in this league");
   if (team.penaltySlots <= 0) return fail(400, "You have no penalty slots");
   const sessions = await leagueSessions(data.info.league.id);
-  if (sessions.some((s) => s.type === "player" && s.status === "completed")) return fail(409, "The player auction is over");
+  if (!penaltyRedeemOpen(sessions)) return fail(409, auction2Of(sessions) ? "Auction 2 is over" : "The player auction is over");
   const running = sessions.find((s) => s.status === "active" || s.status === "paused");
   const lot = running ? await getOpenLot(running.id) : null;
   if (lot) {

@@ -31,9 +31,11 @@ export const ROLE_STYLE: Record<string, string> = {
 
 /**
  * What an auction session is called. A league with no franchise auction (every Simple league) has
- * just the one, so it is simply "Auction"; a Classic league names both.
+ * just the one main auction, so it is simply "Auction"; a Classic league names both. The one after
+ * the main auction (round 2) is "Auction 2" in either.
  */
-export function sessionLabel(type: "franchise" | "player", franchiseEnabled: boolean): string {
+export function sessionLabel(type: "franchise" | "player", franchiseEnabled: boolean, round = 1): string {
+  if (round === 2) return "Auction 2";
   if (type === "franchise") return "Franchise auction";
   return franchiseEnabled ? "Player auction" : "Auction";
 }

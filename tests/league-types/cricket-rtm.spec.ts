@@ -213,7 +213,7 @@ test.describe.serial("cricket: RTM (Right to Match)", () => {
     expect(s.rtmRights).toHaveLength(7);
     expect(s.rtmRights).toContainEqual({ playerId: playerId.get("MI2"), teamId: main.teamId[A] });
     const admin = await (await request.get(`/api/admin/${slug}/cricket/auction`)).json();
-    expect(admin.setup).toEqual({ rtmRights: 7, bidTimerSeconds: 20, nominationTimeoutSeconds: 60 });
+    expect(admin.setup).toMatchObject({ rtmRights: 7, bidTimerSeconds: 20, nominationTimeoutSeconds: 60, squadMax: 8 });
 
     // The team routes the lots below race their clocks through, compiled now.
     expect((await decide(request, main, A, "none", "maybe")).status).toBe(400);

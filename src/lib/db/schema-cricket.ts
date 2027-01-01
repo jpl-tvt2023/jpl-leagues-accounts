@@ -191,6 +191,9 @@ export const cricketTeamState = sqliteTable("cricket_team_state", {
   // redemption decrements it in the same statement that checks it.
   purse: integer("purse").notNull(),
   spent: integer("spent").notNull().default(0),
+  // Release refunds credited to the purse (Auction 2), lakhs: spent + purse − refunded is the
+  // opening purse. Spending isn't undone by a release — the player was bought.
+  refunded: integer("refunded").notNull().default(0),
   // The purse left this team brought in from its old league (carry-over); null = a team that
   // started on the league's purse. Its opening purse is carried_purse + the league's top-up.
   carriedPurse: integer("carried_purse"),
@@ -207,8 +210,9 @@ export const cricketTeamState = sqliteTable("cricket_team_state", {
 // The cricket auction engine (src/lib/sports/cricket/auction/) runs on these tables. It follows the FPL
 // auction's proven turn/lot mechanics but owns its own state, so neither format can disturb the
 // other. Two session types: "franchise" (one IPL franchise per team, run first when the league has
-// it switched on) and "player". There are no mini-auctions: squads are final once the player
-// auction completes.
+// it switched on) and "player". The main auction is round 1; Auction 2 (round 2) is one more
+// player auction before the season's first match, where teams may release players and replace
+// them (see auction/rounds.ts). Squads are final once the last of them completes.
 
 export const cricketAuctionSessions = sqliteTable("cricket_auction_sessions", {
   id: text("id").primaryKey(),
@@ -241,11 +245,22 @@ export const cricketAuctionSessions = sqliteTable("cricket_auction_sessions", {
   rtmSeconds: integer("rtm_seconds").notNull().default(20),
   rtmRaiseSeconds: integer("rtm_raise_seconds").notNull().default(20),
   rtmCardUse: text("rtm_card_use", { enum: ["win", "match"] }).notNull().default("win"),
+  // 1 = the main auction; 2 = Auction 2, a player auction before the season's first match where
+  // each team may first release up to `maxReleases` players for `releaseRefundPercent`% of what it
+  // paid. Releases close at `releasesCloseAt` (the admin's deadline) or at the start, whichever
+  // comes first; `releasesConfirmedAt` is when they were confirmed. See auction/releases.ts.
+  round: integer("round").notNull().default(1),
+  maxReleases: integer("max_releases").notNull().default(0),
+  releaseRefundPercent: integer("release_refund_percent").notNull().default(100),
+  releasesCloseAt: integer("releases_close_at", { mode: "timestamp" }),
+  releasesConfirmedAt: integer("releases_confirmed_at", { mode: "timestamp" }),
   startedAt: integer("started_at", { mode: "timestamp" }),
   completedAt: integer("completed_at", { mode: "timestamp" }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 }, (table) => ({
   leagueIdx: index("cricket_auction_sessions_league").on(table.leagueId, table.type),
+  // One Auction 2 per league, enforced by the database too (two creates at once).
+  oneAuction2: uniqueIndex("cricket_auction_sessions_one_auction_2").on(table.leagueId).where(sql`round = 2`),
 }));
 
 /** One thing up for sale: a player or a franchise. */
@@ -358,6 +373,36 @@ export const cricketRtmRights = sqliteTable("cricket_rtm_rights", {
   teamIdx: index("cricket_rtm_rights_team").on(table.teamId),
 }));
 
+/**
+ * Releases in Auction 2: a team marks squad players to let go (pending) until the releases are
+ * confirmed — at the admin's deadline or the start. Confirming deletes the squad row, credits the
+ * refund and keeps here what it was: the price, the refund, and the session and lot it came from
+ * (so deleting Auction 2 before it starts can put the player back). One row per player per session.
+ */
+export const cricketReleases = sqliteTable("cricket_releases", {
+  id: text("id").primaryKey(),
+  leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
+  sessionId: text("session_id").notNull().references(() => cricketAuctionSessions.id, { onDelete: "cascade" }),
+  teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+  // No cascade: a released player can't be deleted by a tournament upload.
+  playerId: integer("player_id").notNull().references(() => cricketPlayers.id),
+  status: text("status", { enum: ["pending", "confirmed"] }).notNull().default("pending"),
+  // What the team paid (a retained player: his recorded carry-over price, 0 if none was given).
+  price: integer("price").notNull(),
+  // What came back to the purse; set at confirmation, at the session's refund % then.
+  refund: integer("refund"),
+  acquiredVia: text("acquired_via", { enum: ["auction", "retained"] }).notNull().default("auction"),
+  // Where the squad row came from (no FK, like squads' lot_id); null for a retained player.
+  sourceSessionId: text("source_session_id"),
+  sourceLotId: text("source_lot_id"),
+  markedBy: text("marked_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+  confirmedAt: integer("confirmed_at", { mode: "timestamp" }),
+}, (table) => ({
+  sessionPlayerUnique: uniqueIndex("cricket_releases_session_player").on(table.sessionId, table.playerId),
+  teamIdx: index("cricket_releases_team").on(table.teamId),
+}));
+
 /** The franchise each team bought: one per team, one owner per franchise. */
 export const cricketFranchiseOwnership = sqliteTable("cricket_franchise_ownership", {
   id: text("id").primaryKey(),
@@ -394,8 +439,9 @@ export const cricketTeamPenalties = sqliteTable("cricket_team_penalties", {
 export const cricketBackups = sqliteTable("cricket_backups", {
   id: text("id").primaryKey(),
   leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
-  // "carry-over": taken automatically after squads are brought in by the carry-over import.
-  trigger: text("trigger", { enum: ["manual", "player-auction-complete", "carry-over"] }).notNull(),
+  // "carry-over": taken automatically after squads are brought in by the carry-over import;
+  // "auction-2-releases" / "auction-2-complete": when Auction 2's releases are confirmed, and when it completes.
+  trigger: text("trigger", { enum: ["manual", "player-auction-complete", "carry-over", "auction-2-releases", "auction-2-complete"] }).notNull(),
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   payload: text("payload").notNull(),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
@@ -416,3 +462,4 @@ export type CricketAuctionLot = typeof cricketAuctionLots.$inferSelect;
 export type CricketSquadPlayer = typeof cricketSquadPlayers.$inferSelect;
 export type CricketFranchiseOwnership = typeof cricketFranchiseOwnership.$inferSelect;
 export type CricketRtmRight = typeof cricketRtmRights.$inferSelect;
+export type CricketRelease = typeof cricketReleases.$inferSelect;

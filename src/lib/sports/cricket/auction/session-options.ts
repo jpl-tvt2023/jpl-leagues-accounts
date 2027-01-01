@@ -1,8 +1,8 @@
 /**
  * An auction session's own settings, checked when the admin creates or edits it: the RTM (Right to
- * Match) settings and, on an edit, the timers. Pure; the callers pass what the check needs to know
- * about the session and the league. The existing timers keep their existing checks (the create
- * route's), so nothing here narrows what worked before.
+ * Match) settings, Auction 2's release settings and, on an edit, the timers. Pure; the callers pass
+ * what the check needs to know about the session and the league. The existing timers keep their
+ * existing checks (the create route's), so nothing here narrows what worked before.
  * Unit-tested in tests/unit/cricket-session-options.test.ts.
  */
 
@@ -95,4 +95,71 @@ export function parseTimerSettings(body: Record<string, unknown>, base: TimerSet
 /** A session's RTM settings, as stored. */
 export function rtmSettingsOf(s: RtmSettings): RtmSettings {
   return { rtmCards: s.rtmCards, rtmFinalRaise: s.rtmFinalRaise, rtmSeconds: s.rtmSeconds, rtmRaiseSeconds: s.rtmRaiseSeconds, rtmCardUse: s.rtmCardUse };
+}
+
+/** Auction 2's release settings: releases per team, the refund (% of the price paid), the deadline. */
+export interface Auction2Settings {
+  maxReleases: number;
+  releaseRefundPercent: number;
+  /** Null: releases close when the admin presses Start. */
+  releasesCloseAt: Date | null;
+}
+
+const AUCTION_2_FIELDS = ["maxReleases", "releaseRefundPercent", "releasesCloseAt"] as const;
+
+/** A new Auction 2's settings when the admin doesn't say: 2 releases each (fewer in a smaller squad), the full price back, no deadline. */
+export function auction2Defaults(squadMax: number): Auction2Settings {
+  return { maxReleases: Math.max(0, Math.min(2, squadMax)), releaseRefundPercent: 100, releasesCloseAt: null };
+}
+
+const sameTime = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
+
+/**
+ * Auction 2's release settings in a request body (fields it leaves out keep `base`). Releases per
+ * team are 0 to the squad size, and never below what a team has already marked (`marked`); the
+ * refund is 0–100% of the price paid; the deadline is in the future, no later than the scheduled
+ * start, before the first match — or null for none (releases then close at the start). None of them
+ * may change once the releases are confirmed, and no other session takes them.
+ */
+export function parseAuction2Settings(
+  body: Record<string, unknown>,
+  ctx: { round: number; squadMax: number; marked: number; confirmed: boolean; now: Date; firstMatchAt: Date | null; scheduledAt: Date | null; base: Auction2Settings },
+): Parsed<Auction2Settings> {
+  const given = AUCTION_2_FIELDS.filter((f) => body[f] !== undefined);
+  if (ctx.round !== 2) {
+    return given.length ? { ok: false, error: "Releases are only for Auction 2" } : { ok: true, value: { ...ctx.base } };
+  }
+  const out: Auction2Settings = { ...ctx.base };
+  if (body.maxReleases !== undefined) {
+    if (!whole(body.maxReleases, 0, ctx.squadMax)) return { ok: false, error: `Releases per team must be a whole number from 0 to ${ctx.squadMax} (the squad size)` };
+    if (body.maxReleases < ctx.marked) return { ok: false, error: `A team has already marked ${ctx.marked} for release — releases per team can't go below that` };
+    out.maxReleases = body.maxReleases;
+  }
+  if (body.releaseRefundPercent !== undefined) {
+    if (!whole(body.releaseRefundPercent, 0, 100)) return { ok: false, error: "The refund must be a whole percentage from 0 to 100" };
+    out.releaseRefundPercent = body.releaseRefundPercent;
+  }
+  if (body.releasesCloseAt !== undefined) {
+    const raw = body.releasesCloseAt;
+    const at = raw === null || raw === "" ? null : typeof raw === "string" ? new Date(raw) : undefined;
+    if (at === undefined || (at && Number.isNaN(at.getTime()))) return { ok: false, error: "The release deadline must be a date and time, or none" };
+    // Only a new deadline is checked: one already set stands (and, once passed, confirms the releases).
+    if (at && !sameTime(at, ctx.base.releasesCloseAt)) {
+      if (at.getTime() <= ctx.now.getTime()) return { ok: false, error: "The release deadline must be in the future" };
+      if (ctx.scheduledAt && at.getTime() > ctx.scheduledAt.getTime()) return { ok: false, error: "The release deadline must be no later than the auction's start" };
+      // (In the future, so also refused once the season has started.)
+      if (ctx.firstMatchAt && at.getTime() >= ctx.firstMatchAt.getTime()) return { ok: false, error: "The release deadline must be before the season's first match" };
+    }
+    out.releasesCloseAt = at;
+  }
+  if (ctx.confirmed) {
+    const changed = out.maxReleases !== ctx.base.maxReleases || out.releaseRefundPercent !== ctx.base.releaseRefundPercent || !sameTime(out.releasesCloseAt, ctx.base.releasesCloseAt);
+    if (changed) return { ok: false, error: "The releases are confirmed — releases per team, the refund and the deadline can't change now" };
+  }
+  return { ok: true, value: out };
+}
+
+/** A session's Auction 2 settings, as stored. */
+export function auction2SettingsOf(s: Auction2Settings): Auction2Settings {
+  return { maxReleases: s.maxReleases, releaseRefundPercent: s.releaseRefundPercent, releasesCloseAt: s.releasesCloseAt };
 }

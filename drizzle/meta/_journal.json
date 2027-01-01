@@ -239,6 +239,13 @@
       "when": 1792310400000,
       "tag": "0033_cricket_rtm",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1792396800000,
+      "tag": "0034_cricket_auction_2",
+      "breakpoints": true
     }
   ]
 }

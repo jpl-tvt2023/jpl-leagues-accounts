@@ -43,13 +43,13 @@ export default function CricketDashboardPage() {
         <div className="space-y-4">
           {live && (
             <Link href={`/${league.slug}/cricket/auction`} className="block rounded-2xl border border-green-400/50 bg-green-500/15 p-4 text-green-100 hover:bg-green-500/25">
-              🔴 {sessionLabel(live.type, franchises)} is {live.status === "paused" ? "paused" : "live"} — go to the auction room →
+              🔴 {sessionLabel(live.type, franchises, live.round)} is {live.status === "paused" ? "paused" : "live"} — go to the auction room →
             </Link>
           )}
           {!live && next && (
             <Card>
               <p className="text-sm text-gray-300">
-                Next: <span className="font-semibold text-white">{sessionLabel(next.type, franchises)}</span>
+                Next: <span className="font-semibold text-white">{sessionLabel(next.type, franchises, next.round)}</span>
                 {next.scheduledAt ? ` · ${formatIst(new Date(next.scheduledAt))} IST` : " · not scheduled yet"}
               </p>
             </Card>

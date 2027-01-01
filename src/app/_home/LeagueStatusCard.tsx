@@ -245,7 +245,7 @@ function PendingReleasesLine({ pending: p, now }: { pending: NonNullable<Auction
 }
 
 function CricketBody({ status: s, now }: { status: CricketStatus; now: number }) {
-  const what = s.auction?.type === "franchise" ? "Franchise auction" : "Auction";
+  const what = (s.auction?.round ?? 1) === 2 ? "Auction 2" : s.auction?.type === "franchise" ? "Franchise auction" : "Auction";
   return (
     <>
       {s.squadSize > 0 && s.rank > 0 ? (
