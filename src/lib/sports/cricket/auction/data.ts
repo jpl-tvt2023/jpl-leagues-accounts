@@ -184,7 +184,7 @@ export function checkPlayerPurchase(data: AuctionData, teamId: string, playerId:
   const player = data.pool.players.get(playerId);
   if (!team) return { ok: false, error: "Team not in this league" };
   if (!player) return { ok: false, error: "No such player in this tournament" };
-  if (data.playerOwner.has(playerId)) return { ok: false, error: `${player.name} is already sold` };
+  if (data.playerOwner.has(playerId)) return { ok: false, error: `${player.name} is already in a squad` };
   const fit = canAddPlayer(team.squad, data.info.config.squadRules, team.penaltySlots, player);
   if (!fit.ok) return fit;
   const max = maxBidFor(data, teamId, "player", playerId);

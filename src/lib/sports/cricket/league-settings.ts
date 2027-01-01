@@ -48,6 +48,15 @@ export function defaultCricketSettings(tournamentId = "", format: string = CRICK
 
 export const MAX_CRICKET_MANAGERS = 30;
 
+/**
+ * The purse a team starts this league's auction with: the league's purse, or — for a team brought
+ * in by the carry-over import — the purse it had left in its old league plus the league's top-up.
+ * Resets and settings changes put every purse back to this.
+ */
+export function openingPurse(carriedPurse: number | null | undefined, config: { purse: number; carryOverTopUp: number }): number {
+  return carriedPurse === null || carriedPurse === undefined ? config.purse : carriedPurse + config.carryOverTopUp;
+}
+
 function wholeIn(value: unknown, min: number, max: number): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : null;
 }

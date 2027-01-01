@@ -165,6 +165,11 @@ everything — the backup is this league's, every team, player and franchise sti
 running — and writes nothing if any check fails; otherwise one batch wipes the auction state, recreates
 the sessions (an active one comes back paused) and writes one sold lot per purchase, so undo, move and
 the sales feed keep working. Tournament data is not part of a backup.
+Backups are **version 2** since the carry-over: squads carry `acquiredVia`, teams their
+`carriedPurse`, plus the league's `carryOver` (top-up and date) and reserved teams. Retained players
+are restored with no lot and no session, and a synthetic completed player session is only made for
+*bought* players — so a backup taken after an import but before the auction restores with the
+auction still to run. Version 1 backups still restore, as a league with no carry-over.
 
 ## Scoring (`scoring.ts`)
 

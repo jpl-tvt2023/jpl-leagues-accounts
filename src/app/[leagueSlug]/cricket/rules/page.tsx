@@ -40,7 +40,17 @@ export default function CricketRulesPage() {
 
           <Section n="B" title="Money">
             <p>
-              Every team starts with a purse of <strong className="text-white">{formatLakhs(c.purse)}</strong>.
+              {c.carriedOverAt ? (
+                <>
+                  This league carried on from a previous season: each team keeps the players it retained, and starts with the
+                  purse it had left plus a <strong className="text-white">{formatLakhs(c.carryOverTopUp)}</strong> top-up.
+                  Retained players count towards your squad.
+                </>
+              ) : (
+                <>
+                  Every team starts with a purse of <strong className="text-white">{formatLakhs(c.purse)}</strong>.
+                </>
+              )}
               {c.franchiseAuctionEnabled && " Franchises and players are paid for from the same purse."} You must always keep
               enough to complete your minimum squad at the cheapest base price, so a bid that would leave too little is refused.
             </p>

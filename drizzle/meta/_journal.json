@@ -225,6 +225,13 @@
       "when": 1792137600000,
       "tag": "0031_auction_release_breakdown",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1792224000000,
+      "tag": "0032_cricket_carry_over",
+      "breakpoints": true
     }
   ]
 }

@@ -8,6 +8,7 @@ import { ROLES } from "@/lib/sports/cricket/squad-rules";
 import type { LeagueView } from "@/lib/sports/cricket/league";
 import type { RoomState } from "./useAuctionFeed";
 import { PlayerChips } from "./PlayerChips";
+import { squadPriceText } from "../view-helpers";
 
 /**
  * The cricket room's nomination order and squad board: ring order, purses, WK / BAT / AR / BOWL
@@ -72,7 +73,12 @@ export function CricketOrderTable({ theme, state, view }: { theme: RoomTheme; st
                       <div key={p.id} className="flex items-center gap-1.5 rounded bg-white/5 px-2 py-1 text-[11px]">
                         <span className="flex-1 truncate text-white">{p.name}</span>
                         <PlayerChips teamCode={code.get(p.teamId)} overseas={p.overseas} />
-                        <span className="font-mono text-[10px] text-green-400">{formatLakhs(p.price ?? 0)}</span>
+                        {p.retained && (
+                          <span className="rounded border border-white/15 px-1 text-[9px] text-gray-300" title="Retained from last season">
+                            R
+                          </span>
+                        )}
+                        <span className="font-mono text-[10px] text-green-400">{squadPriceText(p, formatLakhs)}</span>
                       </div>
                     ))
                   )}

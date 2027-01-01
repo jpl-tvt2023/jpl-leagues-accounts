@@ -6,7 +6,7 @@ import type { ViewTeam } from "@/lib/sports/cricket/league";
 import type { StandingRow } from "@/lib/sports/cricket/scoring";
 import type { CricketLeaguePayload } from "./useCricketLeague";
 import { Card } from "./CricketShell";
-import { indexView, pts, ROLE_STYLE, squadSizeText } from "./view-helpers";
+import { indexView, pts, ROLE_STYLE, squadPriceText, squadSizeText } from "./view-helpers";
 
 /** One team's squad: franchise, money, role counts against the rules, and every player's points. */
 export function SquadCard({ data, team, row, highlight }: { data: CricketLeaguePayload; team: ViewTeam; row?: StandingRow; highlight?: boolean }) {
@@ -34,6 +34,7 @@ export function SquadCard({ data, team, row, highlight }: { data: CricketLeagueP
           {row && <div className="font-bold text-white">{pts(row.total)} pts</div>}
           <div className="text-xs text-gray-400">
             {formatLakhs(team.purse)} left · spent {formatLakhs(team.spent)}
+            {team.retained > 0 && <> · {team.retained} retained</>}
           </div>
         </div>
       </div>
@@ -72,9 +73,14 @@ export function SquadCard({ data, team, row, highlight }: { data: CricketLeagueP
                   <span className="text-xs text-gray-500">{idx.realTeam.get(p.teamId)?.code}</span>
                   {p.overseas && <span className="text-xs text-sky-300">✈</span>}
                   {s?.boosted && <span className="text-xs text-green-300">★</span>}
+                  {p.retained && (
+                    <span className="rounded border border-white/15 px-1 text-[10px] text-gray-300" title="Retained from last season">
+                      Retained
+                    </span>
+                  )}
                 </span>
                 <span className="text-right text-gray-300">
-                  {pts(s?.total ?? 0)} <span className="text-xs text-gray-500">· {formatLakhs(p.price ?? 0)}</span>
+                  {pts(s?.total ?? 0)} <span className="text-xs text-gray-500">· {squadPriceText(p, formatLakhs)}</span>
                 </span>
               </li>
             );

@@ -30,6 +30,7 @@ import { checkFranchisePurchase, checkPlayerPurchase, cheapestUnsoldBase, franch
 import { getOpenLot, getSession, logTurnEvent, parseIdList, type ActionResult } from "./engine";
 import { planSetNominator } from "./turns";
 import { saveSnapshot } from "../backup";
+import { openingPurseSql } from "../admin";
 
 const fail = (status: number, error: string) => ({ ok: false as const, status, error });
 
@@ -386,21 +387,24 @@ export async function setNominator(leagueId: string, sessionId: string, target: 
   return { ok: true, nominatorTeamId };
 }
 
-/** Undo the whole auction: sessions, sales, franchises and penalties go; purses are restored. */
+/**
+ * Undo the whole auction: sessions, sales, franchises and penalties go; purses go back to their
+ * opening purse. Retained players (carry-over) came with the team, not from this auction, so they stay.
+ */
 export async function resetAuction(leagueId: string): Promise<ActionResult> {
   const info = await loadCricketLeague(leagueId);
   if (!info) return fail(404, "Not a cricket league");
   const lid = info.league.id;
   const lotIds = (await db.select({ id: cricketAuctionLots.id }).from(cricketAuctionLots).where(eq(cricketAuctionLots.leagueId, lid))).map((l) => l.id);
   await db.batch([
-    db.delete(cricketSquadPlayers).where(eq(cricketSquadPlayers.leagueId, lid)),
+    db.delete(cricketSquadPlayers).where(and(eq(cricketSquadPlayers.leagueId, lid), eq(cricketSquadPlayers.acquiredVia, "auction"))),
     ...(lotIds.length ? [db.delete(cricketAuctionBidLogs).where(inArray(cricketAuctionBidLogs.lotId, lotIds))] : []),
     db.delete(cricketFranchiseOwnership).where(eq(cricketFranchiseOwnership.leagueId, lid)),
     db.delete(cricketTeamPenalties).where(eq(cricketTeamPenalties.leagueId, lid)),
     db.delete(cricketAuctionTurnEvents).where(eq(cricketAuctionTurnEvents.leagueId, lid)),
     db.delete(cricketAuctionLots).where(eq(cricketAuctionLots.leagueId, lid)),
     db.delete(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, lid)),
-    db.update(cricketTeamState).set({ purse: info.config.purse, spent: 0, penaltySlots: 0, updatedAt: new Date() }).where(eq(cricketTeamState.leagueId, lid)),
+    db.update(cricketTeamState).set({ purse: openingPurseSql(info.config), spent: 0, penaltySlots: 0, updatedAt: new Date() }).where(eq(cricketTeamState.leagueId, lid)),
     bumpStateVersion(lid),
   ]);
   return { ok: true };

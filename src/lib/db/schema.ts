@@ -846,6 +846,21 @@ export const joinRequests = sqliteTable("join_requests", {
 }));
 
 /**
+ * A team kept for one person: whoever signs in with this email gets this team when they join through
+ * the league's invite (or have a join request approved); nobody else is given it. Used when a league
+ * moves in with its teams already formed (the cricket carry-over import writes these). Deleted once
+ * the team is claimed; an admin assigning someone to the team directly clears it.
+ */
+export const teamReservations = sqliteTable("team_reservations", {
+  teamId: text("team_id").primaryKey().references(() => teams.id, { onDelete: "cascade" }),
+  leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
+  email: text("email").notNull(), // lower-cased
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+}, (table) => ({
+  leagueEmailUnique: uniqueIndex("team_reservations_league_email").on(table.leagueId, table.email),
+}));
+
+/**
  * One-time sign-in handoff for the iOS home-screen app, whose cookie jar is separate from the
  * browser that completes Google sign-in. Lives five minutes; single use. See
  * docs/10-accounts-and-membership.md ("iOS home-screen app").

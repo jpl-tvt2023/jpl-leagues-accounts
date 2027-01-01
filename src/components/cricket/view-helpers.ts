@@ -52,3 +52,11 @@ export function squadSizeText(
   const range = target === cap ? `${cap}` : `${target}–${cap}`;
   return { text: `${squadSize} / ${range}`, complete: squadSize >= target };
 }
+
+/**
+ * A squad player's price as shown: what the team paid, or — for a player retained from the old
+ * league (carry-over) whose old price wasn't given — a dash. `money` formats lakhs.
+ */
+export function squadPriceText(p: { price: number | null; retained?: boolean }, money: (lakhs: number) => string): string {
+  return p.retained && !p.price ? "—" : money(p.price ?? 0);
+}

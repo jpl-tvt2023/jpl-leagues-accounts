@@ -4,14 +4,15 @@ import { useEffect, useRef, useState } from "react";
 
 interface Snapshot {
   id: string;
-  trigger: "manual" | "player-auction-complete";
+  trigger: "manual" | "player-auction-complete" | "carry-over";
   createdAt: string;
   squads: number;
+  retained: number;
   franchises: number;
 }
 
 const BTN = "rounded-lg border border-white/15 px-4 py-2 text-sm font-semibold text-gray-200 hover:bg-white/10 disabled:opacity-50";
-const TRIGGER: Record<Snapshot["trigger"], string> = { manual: "Taken by hand", "player-auction-complete": "Auction completed" };
+const TRIGGER: Record<Snapshot["trigger"], string> = { manual: "Taken by hand", "player-auction-complete": "Auction completed", "carry-over": "Squads brought in (carry-over)" };
 
 /**
  * Backup, as in the FPL console: download the league's auction state, keep snapshots, restore one.
@@ -137,6 +138,7 @@ export function CricketBackupTab({
               <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="text-gray-200">
                   {new Date(s.createdAt).toLocaleString("en-IN")} · <span className="text-gray-400">{TRIGGER[s.trigger]}</span> · {s.squads} squad players
+                  {s.retained > 0 && ` (${s.retained} retained)`}
                   {franchiseEnabled && `, ${s.franchises} franchises`}
                 </span>
                 <span className="flex gap-3">

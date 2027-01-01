@@ -5,13 +5,24 @@ import { useLeague } from "@/lib/league-context";
 import { CricketShell } from "../_components/CricketShell";
 import { useCricketLeague } from "../_components/useCricketLeague";
 
-/** The league's FAQs; franchise answers only where the league has a franchise auction. */
-function faqs(franchises: boolean): Array<{ q: string; a: string }> {
+/**
+ * The league's FAQs: franchise answers only where the league has a franchise auction, and the
+ * retained-players answer only in a league carried on from a previous season.
+ */
+function faqs(franchises: boolean, carried: boolean): Array<{ q: string; a: string }> {
   return [
     {
       q: "How do I build my squad?",
       a: `In the auction. When it's your turn, nominate a player${franchises ? " (or, in the franchise auction, a franchise)" : ""}; everyone can then bid. The highest bid when the timer runs out wins. Open the Auction page when the auction is live.`,
     },
+    ...(carried
+      ? [
+          {
+            q: "What are retained players?",
+            a: "This league carried on from a previous season. The players your team kept are already in your squad and count towards its size; the auction is for everyone else — players nobody kept. You start with the purse you had left plus the top-up shown in the rules.",
+          },
+        ]
+      : []),
     {
       q: "What happens if I miss my turn?",
       a: "Add players to your wishlist before the auction: if your nomination timer runs out, your first affordable wishlist player is nominated for you. With nothing suitable on it you get a penalty slot: your squad holds one player fewer (and is complete one short, if that takes it below the minimum). You can clear it straight away for the redeem price shown in the rules.",
@@ -43,7 +54,7 @@ export default function CricketHelpPage() {
   const { league } = useLeague();
   const { data } = useCricketLeague(league.slug);
   const [open, setOpen] = useState<number | null>(0);
-  const FAQS = faqs(data?.config.franchiseAuctionEnabled ?? false);
+  const FAQS = faqs(data?.config.franchiseAuctionEnabled ?? false, !!data?.config.carriedOverAt);
   return (
     <CricketShell currentPage="help" title="Help">
       <div className="space-y-2">

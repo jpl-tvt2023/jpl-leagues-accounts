@@ -91,6 +91,22 @@ test("final results: players per team with prices and purse left; or the franchi
   ]);
 });
 
+test("final results: retained (carry-over) players aren't 'bought' — only noted", () => {
+  const view = {
+    realTeams: [{ id: 1, code: "CSK" }],
+    teams: [{ id: "a", name: "Afshaan XI", ownName: "Afshaan XI", purse: 300, franchise: null }],
+    players: [
+      { id: 1, name: "MS Dhoni", teamId: 1, role: "WK", overseas: false, ownerTeamId: "a", price: 0, retained: true },
+      { id: 2, name: "Ravindra Jadeja", teamId: 1, role: "AR", overseas: false, ownerTeamId: "a", price: 1600, retained: true },
+      { id: 3, name: "Devon Conway", teamId: 1, role: "BAT", overseas: true, ownerTeamId: "a", price: 100, retained: false },
+    ],
+  } as unknown as Parameters<typeof cricketFinalResults>[0];
+  const [team] = cricketFinalResults(view, "player");
+  assert.equal(team.countLabel, "1 player");
+  assert.deepEqual(team.items.map((i) => i.name), ["Devon Conway"]);
+  assert.equal(team.note, "+2 retained");
+});
+
 test("labels: a league without franchises has just 'the auction'; squad sizes show the target", () => {
   assert.equal(sessionLabel("player", false), "Auction");
   assert.equal(sessionLabel("player", true), "Player auction");

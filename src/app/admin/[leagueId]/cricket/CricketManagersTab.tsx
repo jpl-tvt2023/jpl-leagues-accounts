@@ -131,6 +131,7 @@ export function CricketManagersTab({
                 {franchiseEnabled && <td className="px-4 py-3 text-gray-300">{t.franchise ? `${t.franchise.code} — ${t.franchise.name}` : "—"}</td>}
                 <td className="px-4 py-3 text-right text-gray-300">
                   {t.squadSize}
+                  {t.retained > 0 && <span className="block text-xs text-gray-500">incl. {t.retained} retained</span>}
                   {t.penaltySlots > 0 && <span className="block text-xs text-amber-300">{t.penaltySlots} penalty</span>}
                 </td>
                 <td className="px-4 py-3 text-right text-gray-300">{formatLakhs(t.spent)}</td>

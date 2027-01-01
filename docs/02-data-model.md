@@ -38,6 +38,7 @@ erDiagram
 | `team_members` | Who is on which team in members-mode leagues. Unique `(leagueId, userId)`: one team per person per league. `role` owner/member; `playerId` = the FPL slot this person fills. |
 | `league_invites` | Invite links: league invites (claim an open slot) and partner invites (`teamId` set). |
 | `join_requests` | Joins awaiting admin approval. |
+| `team_reservations` | A team kept for the person with this email (migration 0032): joining through the invite (or an approved request) gives them that team, and nobody else gets it. Written by the cricket carry-over import; deleted once claimed. |
 | `auth_handoffs` | Short-lived iOS home-screen sign-in handoffs. |
 | `settings` | Per-league key-value config (e.g. `groupsRevealed`, `captainAnnouncementEnabled`). Composite PK on `(key, leagueId)`. |
 | `audit_logs` | Append-only timeline for diagnostic events. The orchestrator writes `CRON_RUN_START` / `CRON_RUN_END` pairs per superadmin run. |
@@ -95,13 +96,13 @@ Cricket keeps its own tables; see [11-cricket.md](11-cricket.md).
 | `cricket_fixtures` | Fixtures, unique per (tournament, series, fixture number); `stage` group or playoff (migration 0028; playoff numbers continue from the group stage); IST start stored as UTC |
 | `cricket_player_points` | One points total per player per fixture |
 | `cricket_uploads` | Audit row per committed upload |
-| `cricket_league_config` | A league's tournament, purse, squad rules, franchise boost, timers, `state_version` |
-| `cricket_team_state` | Each team's purse, spend and penalty slots |
+| `cricket_league_config` | A league's tournament, purse, squad rules, franchise boost, timers, `state_version`; carry-over `carry_over_top_up` and `carried_over_at` (migration 0032) |
+| `cricket_team_state` | Each team's purse, spend and penalty slots; `carried_purse` = purse left brought in by the carry-over (null = started on the league purse) |
 | `cricket_auction_sessions` / `_lots` / `_bid_logs` / `_turn_events` | The live auction (franchise and player sessions) |
 | `cricket_wishlists` | Auto-nomination priority lists |
-| `cricket_squad_players` / `cricket_franchise_ownership` | What each team bought |
+| `cricket_squad_players` / `cricket_franchise_ownership` | What each team owns; a squad row's `acquired_via` is `auction` (bought here, with its sold lot) or `retained` (brought in by the carry-over, no lot) |
 | `cricket_team_penalties` | Missed-nomination penalties and redemptions |
-| `cricket_backups` | Stored snapshots of a league's auction state (console Backup tab; migration 0029), taken by hand or when the player auction completes |
+| `cricket_backups` | Stored snapshots of a league's auction state (console Backup tab; migration 0029), taken by hand, when the player auction completes, or after a carry-over import |
 
 ### Cache + recovery
 
@@ -131,7 +132,7 @@ npm run db:generate          # creates a new migration file in drizzle/
 npm run db:push              # applies pending migrations to your DATABASE_URL
 ```
 
-The latest migration is `drizzle/0027_cricket.sql` (the cricket tables, applied with `scripts/apply-0027-cricket.mjs`). Migrations from 0021 on are hand-written and applied with idempotent `scripts/apply-*.mjs` scripts rather than `drizzle-kit migrate`.
+The latest migration is `drizzle/0032_cricket_carry_over.sql` (the cricket carry-over columns and `team_reservations`, applied with `scripts/apply-0032-cricket-carry-over.mjs`). Migrations from 0021 on are hand-written and applied with idempotent `scripts/apply-*.mjs` scripts rather than `drizzle-kit migrate`.
 
 ⚠️ In this repo every database command is limited to a local `file:` database or the `jpl-india` Turso database — see `src/lib/db/target-guard.ts`.
 

@@ -7,6 +7,10 @@
  * backup stays valid when the tournament's data is re-uploaded. Restore replaces the league's
  * auction state wholesale and writes one sold lot per purchase, so undo, move and the sales feed
  * keep working afterwards.
+ *
+ * Version 2 adds the carry-over: retained squad players (restored with no lot or session, as the
+ * import writes them), each team's carried purse, the league's top-up, and reserved teams. A
+ * version 1 backup still restores, as a league with no carry-over.
  */
 
 import * as XLSX from "xlsx";
@@ -27,22 +31,30 @@ import {
   cricketAuctionTurnEvents,
   cricketLeagueConfig,
   cricketBackups,
+  teamReservations,
 } from "@/lib/db";
 import { generateId } from "@/lib/id";
 import { CricketAdminError, requireCricketLeague, settingsOf } from "./admin";
 import type { CricketLeagueSettings } from "./league-settings";
 
-export const BACKUP_VERSION = 1;
+export const BACKUP_VERSION = 2;
+
+export type SnapshotTrigger = "manual" | "player-auction-complete" | "carry-over";
 
 export interface CricketBackup {
-  version: typeof BACKUP_VERSION;
+  /** 2 since the carry-over; 1 backups have none of its fields and restore as not carried over. */
+  version: 1 | 2;
   takenAt: string;
   league: { id: string; slug: string; name: string };
   tournament: { id: string; name: string; dataVersion: number };
   settings: CricketLeagueSettings;
   completedAt: string | null;
-  teams: Array<{ id: string; name: string; purse: number; spent: number; penaltySlots: number }>;
-  squads: Array<{ teamId: string; playerCode: string; playerName: string; price: number }>;
+  teams: Array<{ id: string; name: string; purse: number; spent: number; penaltySlots: number; carriedPurse?: number | null }>;
+  squads: Array<{ teamId: string; playerCode: string; playerName: string; price: number; acquiredVia?: "auction" | "retained" }>;
+  /** v2: the league's carry-over (null when it wasn't carried over). */
+  carryOver?: { topUp: number; carriedOverAt: string | null } | null;
+  /** v2: teams kept for a person's email (carry-over). */
+  reservations?: Array<{ teamId: string; email: string }>;
   franchises: Array<{ teamId: string; teamCode: string; teamName: string; price: number }>;
   penalties: Array<{ teamId: string; createdAt: string; redeemedAt: string | null; redemptionPrice: number | null }>;
   sessions: Array<{
@@ -73,15 +85,28 @@ const parseIds = (raw: string): string[] => {
 export async function buildBackup(leagueId: string): Promise<CricketBackup> {
   const info = await requireCricketLeague(leagueId);
   const lid = info.league.id;
-  const [teamRows, squads, franchises, penalties, sessions] = await Promise.all([
+  const [teamRows, squads, franchises, penalties, sessions, reservations] = await Promise.all([
     db
-      .select({ id: teams.id, name: teams.name, purse: cricketTeamState.purse, spent: cricketTeamState.spent, penaltySlots: cricketTeamState.penaltySlots })
+      .select({
+        id: teams.id,
+        name: teams.name,
+        purse: cricketTeamState.purse,
+        spent: cricketTeamState.spent,
+        penaltySlots: cricketTeamState.penaltySlots,
+        carriedPurse: cricketTeamState.carriedPurse,
+      })
       .from(teams)
       .innerJoin(cricketTeamState, eq(cricketTeamState.teamId, teams.id))
       .where(eq(teams.leagueId, lid))
       .orderBy(asc(teams.name)),
     db
-      .select({ teamId: cricketSquadPlayers.teamId, code: cricketPlayers.code, name: cricketPlayers.name, price: cricketSquadPlayers.price })
+      .select({
+        teamId: cricketSquadPlayers.teamId,
+        code: cricketPlayers.code,
+        name: cricketPlayers.name,
+        price: cricketSquadPlayers.price,
+        acquiredVia: cricketSquadPlayers.acquiredVia,
+      })
       .from(cricketSquadPlayers)
       .innerJoin(cricketPlayers, eq(cricketPlayers.id, cricketSquadPlayers.playerId))
       .where(eq(cricketSquadPlayers.leagueId, lid)),
@@ -92,6 +117,7 @@ export async function buildBackup(leagueId: string): Promise<CricketBackup> {
       .where(eq(cricketFranchiseOwnership.leagueId, lid)),
     db.select().from(cricketTeamPenalties).where(eq(cricketTeamPenalties.leagueId, lid)).orderBy(asc(cricketTeamPenalties.createdAt)),
     db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, lid)).orderBy(asc(cricketAuctionSessions.createdAt)),
+    db.select({ teamId: teamReservations.teamId, email: teamReservations.email }).from(teamReservations).where(eq(teamReservations.leagueId, lid)),
   ]);
   return {
     version: BACKUP_VERSION,
@@ -101,7 +127,9 @@ export async function buildBackup(leagueId: string): Promise<CricketBackup> {
     settings: settingsOf(info),
     completedAt: info.config.completedAt ?? null,
     teams: teamRows,
-    squads: squads.map((s) => ({ teamId: s.teamId, playerCode: s.code, playerName: s.name, price: s.price })),
+    squads: squads.map((s) => ({ teamId: s.teamId, playerCode: s.code, playerName: s.name, price: s.price, acquiredVia: s.acquiredVia })),
+    carryOver: info.config.carriedOverAt ? { topUp: info.config.carryOverTopUp, carriedOverAt: info.config.carriedOverAt } : null,
+    reservations,
     franchises: franchises.map((f) => ({ teamId: f.teamId, teamCode: f.code, teamName: f.name, price: f.price })),
     penalties: penalties.map((p) => ({ teamId: p.teamId, createdAt: p.createdAt.toISOString(), redeemedAt: iso(p.redeemedAt), redemptionPrice: p.redemptionPrice })),
     sessions: sessions.map((s) => ({
@@ -130,8 +158,17 @@ export async function backupZip(b: CricketBackup): Promise<ArrayBuffer> {
   const teamName = new Map(b.teams.map((t) => [t.id, t.name]));
   const zip = new JSZip();
   zip.file("backup.json", JSON.stringify(b, null, 2));
-  zip.file("teams.xlsx", sheet(b.teams.map((t) => ({ team: t.name, purse: t.purse, spent: t.spent, penalty_slots: t.penaltySlots })), "Teams"));
-  zip.file("squads.xlsx", sheet(b.squads.map((s) => ({ team: teamName.get(s.teamId) ?? s.teamId, player: s.playerName, player_id: s.playerCode, price: s.price })), "Squads"));
+  zip.file(
+    "teams.xlsx",
+    sheet(b.teams.map((t) => ({ team: t.name, purse: t.purse, spent: t.spent, penalty_slots: t.penaltySlots, carried_purse: t.carriedPurse ?? "" })), "Teams"),
+  );
+  zip.file(
+    "squads.xlsx",
+    sheet(
+      b.squads.map((s) => ({ team: teamName.get(s.teamId) ?? s.teamId, player: s.playerName, player_id: s.playerCode, price: s.price, acquired_via: s.acquiredVia ?? "auction" })),
+      "Squads",
+    ),
+  );
   zip.file("franchises.xlsx", sheet(b.franchises.map((f) => ({ team: teamName.get(f.teamId) ?? f.teamId, franchise: f.teamName, team_code: f.teamCode, price: f.price })), "Franchises"));
   zip.file(
     "penalties.xlsx",
@@ -165,7 +202,7 @@ export async function backupFromZip(data: ArrayBuffer): Promise<unknown> {
 
 // ─── Stored snapshots ─────────────────────────────────────────────────────────
 
-export async function saveSnapshot(leagueId: string, trigger: "manual" | "player-auction-complete", userId: string | null): Promise<{ id: string; createdAt: Date }> {
+export async function saveSnapshot(leagueId: string, trigger: SnapshotTrigger, userId: string | null): Promise<{ id: string; createdAt: Date }> {
   const b = await buildBackup(leagueId);
   const id = generateId();
   const createdAt = new Date();
@@ -182,7 +219,8 @@ export async function listSnapshots(leagueId: string) {
     .limit(50);
   return rows.map((r) => {
     const b = JSON.parse(r.payload) as CricketBackup;
-    return { id: r.id, trigger: r.trigger, createdAt: r.createdAt, squads: b.squads.length, franchises: b.franchises.length };
+    const retained = b.squads.filter((s) => s.acquiredVia === "retained").length;
+    return { id: r.id, trigger: r.trigger, createdAt: r.createdAt, squads: b.squads.length, retained, franchises: b.franchises.length };
   });
 }
 
@@ -203,7 +241,7 @@ function shapeOk(b: unknown): b is CricketBackup {
   const x = b as CricketBackup;
   return (
     !!x &&
-    x.version === BACKUP_VERSION &&
+    (x.version === 1 || x.version === 2) &&
     Array.isArray(x.teams) &&
     Array.isArray(x.squads) &&
     Array.isArray(x.franchises) &&
@@ -255,6 +293,8 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
     seenFranchise.add(f.teamCode);
     seenOwner.add(f.teamId);
   }
+  const reservations = b.reservations ?? [];
+  for (const r of reservations) if (!teamIds.has(r.teamId)) errors.push(`A team kept for ${r.email} isn't in this league`);
   const counts = { teams: b.teams.length, squads: b.squads.length, franchises: b.franchises.length, penalties: b.penalties.length, sessions: b.sessions.length };
   if (errors.length) return { errors: [...new Set(errors)], counts };
 
@@ -283,9 +323,12 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
       pausedAt: status === "paused" ? now : null,
     } as const;
   });
-  // Purchases need a session to hang off; a backup always has one, but be safe.
+  // Purchases need a session to hang off; a backup always has one, but be safe. Retained players
+  // came with the team, not from a sale: they need no session (and making one would mark a freshly
+  // imported league's squads final).
+  const bought = b.squads.filter((s) => (s.acquiredVia ?? "auction") === "auction");
   for (const type of ["player", "franchise"] as const) {
-    const needed = type === "player" ? b.squads.length : b.franchises.length;
+    const needed = type === "player" ? bought.length : b.franchises.length;
     if (needed && !sessionIdByType.has(type)) {
       const id = generateId();
       sessionIdByType.set(type, id);
@@ -299,9 +342,13 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
   const squadRows: Array<typeof cricketSquadPlayers.$inferInsert> = [];
   const franchiseRows: Array<typeof cricketFranchiseOwnership.$inferInsert> = [];
   for (const s of b.squads) {
+    const playerId = playerByCode.get(s.playerCode)!;
+    if (s.acquiredVia === "retained") {
+      squadRows.push({ id: generateId(), leagueId: lid, teamId: s.teamId, playerId, price: s.price, sessionId: null, lotId: null, acquiredVia: "retained" });
+      continue;
+    }
     const lotId = generateId();
     const sessionId = sessionIdByType.get("player")!;
-    const playerId = playerByCode.get(s.playerCode)!;
     lots.push({ id: lotId, leagueId: lid, sessionId, lotKind: "player", playerId, name: s.playerName, nominatorTeamId: s.teamId, openingPrice: s.price, currentHighBid: s.price, currentHighBidderId: s.teamId, status: "sold", expiresAt: now });
     squadRows.push({ id: generateId(), leagueId: lid, teamId: s.teamId, playerId, price: s.price, sessionId, lotId });
   }
@@ -326,6 +373,8 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
     ...chunk(lots).map((c) => db.insert(cricketAuctionLots).values(c)),
     ...chunk(squadRows).map((c) => db.insert(cricketSquadPlayers).values(c)),
     ...chunk(franchiseRows).map((c) => db.insert(cricketFranchiseOwnership).values(c)),
+    db.delete(teamReservations).where(eq(teamReservations.leagueId, lid)),
+    ...(reservations.length ? [db.insert(teamReservations).values(reservations.map((r) => ({ teamId: r.teamId, leagueId: lid, email: r.email.toLowerCase() })))] : []),
     ...(b.penalties.length
       ? [
           db.insert(cricketTeamPenalties).values(
@@ -334,12 +383,21 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
         ]
       : []),
     ...b.teams.flatMap((t) => [
-      db.update(cricketTeamState).set({ purse: t.purse, spent: t.spent, penaltySlots: t.penaltySlots, updatedAt: now }).where(eq(cricketTeamState.teamId, t.id)),
+      db
+        .update(cricketTeamState)
+        .set({ purse: t.purse, spent: t.spent, penaltySlots: t.penaltySlots, carriedPurse: t.carriedPurse ?? null, updatedAt: now })
+        .where(eq(cricketTeamState.teamId, t.id)),
       db.update(teams).set({ name: t.name }).where(eq(teams.id, t.id)),
     ]),
     db
       .update(cricketLeagueConfig)
-      .set({ completedAt: date(b.completedAt), stateVersion: sql`${cricketLeagueConfig.stateVersion} + 1`, updatedAt: now })
+      .set({
+        completedAt: date(b.completedAt),
+        carryOverTopUp: b.carryOver?.topUp ?? 0,
+        carriedOverAt: date(b.carryOver?.carriedOverAt ?? null),
+        stateVersion: sql`${cricketLeagueConfig.stateVersion} + 1`,
+        updatedAt: now,
+      })
       .where(eq(cricketLeagueConfig.leagueId, lid)),
   ]);
   return { errors: [], counts };

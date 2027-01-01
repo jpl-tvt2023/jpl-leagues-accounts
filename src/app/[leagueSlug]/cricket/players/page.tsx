@@ -124,7 +124,10 @@ export default function CricketPlayerPoolPage() {
                       <td className="px-3 py-2 text-gray-300">
                         {owner ? (
                           <>
-                            {owner.name} <span className="text-xs text-gray-500">{formatLakhs(p.price ?? 0)}</span>
+                            {owner.name}{" "}
+                            <span className="text-xs text-gray-500">
+                              {p.retained ? "retained" : formatLakhs(p.price ?? 0)}
+                            </span>
                           </>
                         ) : (
                           <span className="text-gray-500">—</span>

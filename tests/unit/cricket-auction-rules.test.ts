@@ -19,7 +19,7 @@ import {
   squadTarget,
 } from "../../src/lib/sports/cricket/auction/rules";
 import { DEFAULT_SQUAD_RULES, SIMPLE_SQUAD_RULES, isSizeOnly, parseSquadRules, squadRulesErrors, type SquadRules } from "../../src/lib/sports/cricket/squad-rules";
-import { validateCricketSettings, defaultCricketSettings, franchisesAllowed, carryOverAllowed } from "../../src/lib/sports/cricket/league-settings";
+import { validateCricketSettings, defaultCricketSettings, franchisesAllowed, carryOverAllowed, openingPurse } from "../../src/lib/sports/cricket/league-settings";
 
 test("bid ladder: +5 L under 1 Cr, +10 L to 2 Cr, +20 L to 5 Cr, +25 L above", () => {
   assert.deepEqual([bidStep(20), bidStep(95), bidStep(100), bidStep(190), bidStep(200), bidStep(480), bidStep(500), bidStep(2000)], [5, 5, 10, 10, 20, 20, 25, 25]);
@@ -173,4 +173,13 @@ test("a penalty slot lowers the squad target when it pushes the cap below the mi
   assert.equal(maxAffordableBid({ purse: 300, squad: three, rules: exact, penaltySlots: 1, cheapestBasePrice: 20, addsPlayer: true }), 300);
   assert.equal(maxAffordableBid({ purse: 300, squad: squadStateOf([]), rules: exact, penaltySlots: 0, cheapestBasePrice: 20, addsPlayer: true }), 240);
   assert.equal(maxAffordableBid({ purse: 300, squad: squadStateOf([]), rules: exact, penaltySlots: 1, cheapestBasePrice: 20, addsPlayer: true }), 260);
+});
+
+test("opening purse: the league purse, or a carried team's purse left plus the top-up", () => {
+  const config = { purse: 10_000, carryOverTopUp: 500 };
+  assert.equal(openingPurse(null, config), 10_000);
+  assert.equal(openingPurse(undefined, config), 10_000);
+  assert.equal(openingPurse(2_350, config), 2_850);
+  assert.equal(openingPurse(0, config), 500);
+  assert.equal(openingPurse(0, { purse: 10_000, carryOverTopUp: 0 }), 0);
 });

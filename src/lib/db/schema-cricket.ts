@@ -172,6 +172,11 @@ export const cricketLeagueConfig = sqliteTable("cricket_league_config", {
   completedAt: integer("completed_at", { mode: "timestamp" }),
   // Bumped whenever squads, franchises or settings change. Part of the standings cache key.
   stateVersion: integer("state_version").notNull().default(0),
+  // Carry-over (a Simple league moved in mid-cycle with its squads): added to every carried team's
+  // purse left (cricket_team_state.carried_purse) to make its opening purse. 0 when not carried.
+  carryOverTopUp: integer("carry_over_top_up").notNull().default(0),
+  // When squads and purses were last brought in; null = not a carried league.
+  carriedOverAt: integer("carried_over_at", { mode: "timestamp" }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 }, (table) => ({
@@ -186,6 +191,9 @@ export const cricketTeamState = sqliteTable("cricket_team_state", {
   // redemption decrements it in the same statement that checks it.
   purse: integer("purse").notNull(),
   spent: integer("spent").notNull().default(0),
+  // The purse left this team brought in from its old league (carry-over); null = a team that
+  // started on the league's purse. Its opening purse is carried_purse + the league's top-up.
+  carriedPurse: integer("carried_purse"),
   // Missed nominations in the player auction. Each one is a squad slot the team can't fill until
   // it is redeemed.
   penaltySlots: integer("penalty_slots").notNull().default(0),
@@ -207,7 +215,8 @@ export const cricketAuctionSessions = sqliteTable("cricket_auction_sessions", {
   leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
   type: text("type", { enum: ["franchise", "player"] }).notNull(),
   status: text("status", { enum: ["pending", "active", "paused", "completed"] }).notNull().default("pending"),
-  // JSON array of team ids: the nomination ring, fixed when the session starts.
+  // JSON array of team ids: the nomination ring. While pending it holds the admin's planned order
+  // ("[]" = drawn at random at the start); fixed when the session starts.
   ringOrder: text("ring_order").notNull().default("[]"),
   currentNominatorIndex: integer("current_nominator_index").notNull().default(0),
   // When the current nominator must nominate by; null while a lot is open or between turns.
@@ -295,7 +304,12 @@ export const cricketWishlists = sqliteTable("cricket_wishlists", {
   teamPlayerUnique: uniqueIndex("cricket_wishlists_team_player").on(table.teamId, table.playerId),
 }));
 
-/** The players each team bought. A player belongs to at most one team per league. */
+/**
+ * The players in each team's squad: bought in this league's auction, or retained — brought in by
+ * the carry-over import from the league's previous season (no session, no lot; the price is the
+ * old league's, for the record, and isn't charged to this purse). A player belongs to at most one
+ * team per league.
+ */
 export const cricketSquadPlayers = sqliteTable("cricket_squad_players", {
   id: text("id").primaryKey(),
   leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
@@ -305,6 +319,7 @@ export const cricketSquadPlayers = sqliteTable("cricket_squad_players", {
   price: integer("price").notNull(),
   sessionId: text("session_id").references(() => cricketAuctionSessions.id, { onDelete: "set null" }),
   lotId: text("lot_id"),
+  acquiredVia: text("acquired_via", { enum: ["auction", "retained"] }).notNull().default("auction"),
   acquiredAt: integer("acquired_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 }, (table) => ({
   leaguePlayerUnique: uniqueIndex("cricket_squad_players_league_player").on(table.leagueId, table.playerId),
@@ -347,7 +362,8 @@ export const cricketTeamPenalties = sqliteTable("cricket_team_penalties", {
 export const cricketBackups = sqliteTable("cricket_backups", {
   id: text("id").primaryKey(),
   leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
-  trigger: text("trigger", { enum: ["manual", "player-auction-complete"] }).notNull(),
+  // "carry-over": taken automatically after squads are brought in by the carry-over import.
+  trigger: text("trigger", { enum: ["manual", "player-auction-complete", "carry-over"] }).notNull(),
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   payload: text("payload").notNull(),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
