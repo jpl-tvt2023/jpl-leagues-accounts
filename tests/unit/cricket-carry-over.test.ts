@@ -1,7 +1,7 @@
 /**
  * The carry-over workbook planner (src/lib/sports/cricket/sheets/carry-over.ts): matching the
- * Teams sheet to the league's teams, resolving retained players, squad rules and purses, and what a
- * re-import changes.
+ * Teams sheet to the league's teams, resolving retained players, squad rules and purses, the
+ * Released sheet (RTM rights), and what a re-import changes.
  *
  * Run with: npm run test:unit
  */
@@ -47,13 +47,14 @@ function ctx(over: Partial<CarryOverContext> = {}): CarryOverContext {
       { team: "Afshaan XI", player_name: "MS Dhoni" },
       { team: "Rahul Riders", player_name: "ravindra jadeja.", price: "1,200" },
     ]),
+    releasedSheet: [],
     topUp: 500,
     leagueTeams,
     realTeams,
     players,
     rules,
     people: new Map(),
-    existing: { carried: false, topUp: 0, retained: [], carriedPurse: new Map(), reservations: new Map(), auctionRows: 0 },
+    existing: { carried: false, topUp: 0, retained: [], carriedPurse: new Map(), reservations: new Map(), auctionRows: 0, rtmRights: [] },
     ...over,
   };
 }
@@ -72,7 +73,7 @@ test("carry-over: the template's rows become teams with purses, reservations and
       ["t3", "Keshav Kings", 0, 500, null, []],
     ],
   );
-  assert.deepEqual(p.counts, { teams: 3, retained: 3, renamed: 3, reserved: 1 });
+  assert.deepEqual(p.counts, { teams: 3, retained: 3, renamed: 3, reserved: 1, released: 0 });
   // A first import over placeholder teams changes nothing anyone set: no confirmation needed.
   assert.deepEqual(p.changes, []);
   assert.equal(p.preview[0].opening_purse, 800);
@@ -228,6 +229,7 @@ test("carry-over: a re-import lists what it changes; the same file again lists n
     carriedPurse: new Map(first.teams.map((t) => [t.teamId, t.purseLeft])),
     reservations: new Map(first.teams.filter((t) => t.email).map((t) => [t.teamId, t.email!])),
     auctionRows: 0,
+    rtmRights: [],
   };
   const renamed = leagueTeams.map((t) => ({ ...t, name: first.teams.find((x) => x.teamId === t.id)!.name }));
   const again = planCarryOver(
@@ -270,6 +272,91 @@ test("carry-over: a re-import lists what it changes; the same file again lists n
 });
 
 test("carry-over: a league whose auction has bought players can't take a carry-over", () => {
-  const p = planCarryOver(ctx({ existing: { carried: false, topUp: 0, retained: [], carriedPurse: new Map(), reservations: new Map(), auctionRows: 5 } }));
+  const p = planCarryOver(ctx({ existing: { carried: false, topUp: 0, retained: [], carriedPurse: new Map(), reservations: new Map(), auctionRows: 5, rtmRights: [] } }));
   assert.ok(errors(p).some((m) => /already been bought in this league's auction/.test(m)));
+});
+
+test("carry-over: the Released sheet gives each team a Right to Match on the players it let go", () => {
+  const p = planCarryOver(
+    ctx({
+      releasedSheet: rows([
+        { team: "Afshaan XI", player_name: "Jasprit Bumrah" },
+        { team: "Team 2", player_name: "Devon Conway" }, // the league's current name works too
+        { team: "Rahul Riders", player_name: "Rahul Sharma", player_id: "rahul-sharma" },
+        { team: "", player_name: "", player_id: "" }, // a blank line
+      ]),
+    }),
+  );
+  assert.deepEqual(errors(p), []);
+  assert.deepEqual(
+    p.teams.map((t) => [t.teamId, t.released.map((x) => x.playerId)]),
+    [
+      ["t1", [12]],
+      ["t2", [23, 24]],
+      ["t3", []],
+    ],
+  );
+  assert.equal(p.counts.released, 3);
+  assert.equal(p.preview[1].released, 2);
+  // Released players are part of what the hash covers.
+  assert.notDeepEqual(p.canonical, planCarryOver(ctx()).canonical);
+});
+
+test("carry-over: Released sheet errors — unknown, ambiguous, twice, two teams, also retained", () => {
+  const p = planCarryOver(
+    ctx({
+      releasedSheet: rows([
+        { team: "Afshaan XI", player_name: "Jasprit Bumrahh" },
+        { team: "Afshaan XI", player_name: "Rahul Sharma" },
+        { team: "Rahul Riders", player_name: "Ishan Kishan" },
+        { team: "Keshav Kings", player_name: "Ishan Kishan" },
+        { team: "Rahul Riders", player_name: "Ishan Kishan", ipl_team: "MI" },
+        { team: "Keshav Kings", player_name: "Rohit Sharma", ipl_team: "MI" },
+        { team: "Nobody", player_name: "Devon Conway" },
+        { team: "Keshav Kings", player_name: "Someone", player_id: "no-such-id" },
+      ]),
+    }),
+  );
+  const e = errors(p);
+  assert.ok(e.some((m) => /No player called "Jasprit Bumrahh".*did you mean Jasprit Bumrah/.test(m)));
+  assert.ok(e.some((m) => /2 players are called "Rahul Sharma" \(MI, CSK\)/.test(m)));
+  assert.ok(e.some((m) => /Ishan Kishan is already released by Rahul Riders on row 4/.test(m)));
+  assert.ok(e.some((m) => /Ishan Kishan is already released on row 4/.test(m)));
+  assert.ok(e.some((m) => /Rohit Sharma is retained \(Squads row 2\) — a retained player can't also be released/.test(m)));
+  assert.ok(e.some((m) => /"Nobody" isn't a team in the Teams sheet/.test(m)));
+  assert.ok(e.some((m) => /No player with player_id "no-such-id"/.test(m)));
+  for (const i of p.issues.filter((x) => x.level === "error" && x.row > 0)) assert.equal(i.sheet, "Released");
+  // A Released sheet without its required columns.
+  const noColumns = planCarryOver(ctx({ releasedSheet: rows([{ who: "Afshaan XI", what: "Jasprit Bumrah" }]) }));
+  assert.ok(errors(noColumns).some((m) => /The Released sheet has no "team" column/.test(m)));
+});
+
+test("carry-over: a re-import lists RTM rights it removes or moves; new ones are just new", () => {
+  const first = planCarryOver(ctx({ releasedSheet: rows([{ team: "Afshaan XI", player_name: "Jasprit Bumrah" }, { team: "Rahul Riders", player_name: "Devon Conway" }]) }));
+  const renamed = leagueTeams.map((t) => ({ ...t, name: first.teams.find((x) => x.teamId === t.id)!.name }));
+  const saved = {
+    carried: true,
+    topUp: 500,
+    retained: first.teams.flatMap((t) => t.players.map((p) => ({ teamId: t.teamId, playerId: p.playerId, price: p.price }))),
+    carriedPurse: new Map(first.teams.map((t) => [t.teamId, t.purseLeft])),
+    reservations: new Map(first.teams.filter((t) => t.email).map((t) => [t.teamId, t.email!])),
+    auctionRows: 0,
+    rtmRights: first.teams.flatMap((t) => t.released.map((p) => ({ teamId: t.teamId, playerId: p.playerId }))),
+  };
+  const teamsSheet = rows([
+    { league_team: "Afshaan XI", team: "Afshaan XI", purse_left: 300, manager_email: "afshaan@example.com" },
+    { league_team: "Rahul Riders", team: "Rahul Riders", purse_left: 150 },
+    { league_team: "Keshav Kings", team: "Keshav Kings", purse_left: 0 },
+  ]);
+  const same = planCarryOver(
+    ctx({ leagueTeams: renamed, existing: saved, teamsSheet, releasedSheet: rows([{ team: "Afshaan XI", player_name: "Jasprit Bumrah" }, { team: "Rahul Riders", player_name: "Devon Conway" }]) }),
+  );
+  assert.deepEqual(same.changes, []);
+  const changed = planCarryOver(
+    ctx({ leagueTeams: renamed, existing: saved, teamsSheet, releasedSheet: rows([{ team: "Keshav Kings", player_name: "Devon Conway" }, { team: "Keshav Kings", player_name: "Ishan Kishan" }]) }),
+  );
+  const text = changed.changes.map((c) => `${c.item} · ${c.change}`);
+  assert.ok(text.includes("RTM right: Jasprit Bumrah (MI) · Afshaan XI · removed"));
+  assert.ok(text.includes("RTM right: Devon Conway (CSK) · team: Rahul Riders → Keshav Kings"));
+  assert.equal(text.filter((t) => /Ishan Kishan/.test(t)).length, 0);
 });

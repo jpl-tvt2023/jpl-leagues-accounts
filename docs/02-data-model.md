@@ -98,9 +98,10 @@ Cricket keeps its own tables; see [11-cricket.md](11-cricket.md).
 | `cricket_uploads` | Audit row per committed upload |
 | `cricket_league_config` | A league's tournament, purse, squad rules, franchise boost, timers, `state_version`; carry-over `carry_over_top_up` and `carried_over_at` (migration 0032) |
 | `cricket_team_state` | Each team's purse, spend and penalty slots; `carried_purse` = purse left brought in by the carry-over (null = started on the league purse) |
-| `cricket_auction_sessions` / `_lots` / `_bid_logs` / `_turn_events` | The live auction (franchise and player sessions) |
+| `cricket_auction_sessions` / `_lots` / `_bid_logs` / `_turn_events` | The live auction (franchise and player sessions). RTM (migration 0033): a session's `rtm_cards` (0 = off), `rtm_final_raise`, `rtm_seconds`, `rtm_raise_seconds` and `rtm_card_use` (`win` or `match`); a lot's `rtm_phase` (null while bidding, then `offer`, `raise` or `rematch`), `rtm_team_id`, `rtm_matched` and `won_via` (`bid` or `rtm`) |
 | `cricket_wishlists` | Auto-nomination priority lists |
 | `cricket_squad_players` / `cricket_franchise_ownership` | What each team owns; a squad row's `acquired_via` is `auction` (bought here, with its sold lot) or `retained` (brought in by the carry-over, no lot) |
+| `cricket_rtm_rights` | RTM (Right to Match) rights (migration 0033): the team that released each player last season, from the carry-over's Released sheet. One holder per player per league (primary key `league_id`, `player_id`) |
 | `cricket_team_penalties` | Missed-nomination penalties and redemptions |
 | `cricket_backups` | Stored snapshots of a league's auction state (console Backup tab; migration 0029), taken by hand, when the player auction completes, or after a carry-over import |
 
@@ -132,7 +133,7 @@ npm run db:generate          # creates a new migration file in drizzle/
 npm run db:push              # applies pending migrations to your DATABASE_URL
 ```
 
-The latest migration is `drizzle/0032_cricket_carry_over.sql` (the cricket carry-over columns and `team_reservations`, applied with `scripts/apply-0032-cricket-carry-over.mjs`). Migrations from 0021 on are hand-written and applied with idempotent `scripts/apply-*.mjs` scripts rather than `drizzle-kit migrate`.
+The latest migration is `drizzle/0033_cricket_rtm.sql` (the RTM columns and `cricket_rtm_rights`, applied with `scripts/apply-0033-cricket-rtm.mjs`). Migrations from 0021 on are hand-written and applied with idempotent `scripts/apply-*.mjs` scripts rather than `drizzle-kit migrate`.
 
 ⚠️ In this repo every database command is limited to a local `file:` database or the `jpl-india` Turso database — see `src/lib/db/target-guard.ts`.
 

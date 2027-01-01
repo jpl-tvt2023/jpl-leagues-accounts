@@ -221,7 +221,7 @@ export async function postCarryOver(request: APIRequestContext, slug: string, bo
 }
 
 /** Validate then commit a carry-over (confirming changes); fails the test unless it saves. */
-export async function commitCarryOver(request: APIRequestContext, slug: string, body: { teams: Row[]; squads: Row[]; topUp: number }): Promise<CarryOverBody> {
+export async function commitCarryOver(request: APIRequestContext, slug: string, body: { teams: Row[]; squads: Row[]; released?: Row[]; topUp: number }): Promise<CarryOverBody> {
   const v = await postCarryOver(request, slug, { mode: "validate", ...body });
   expect(v.status, JSON.stringify(v.body)).toBe(200);
   expect(v.body.canCommit, JSON.stringify(v.body.issues)).toBe(true);

@@ -4,10 +4,12 @@
  * optionally the manager's email, so that person lands on their own team when they join. Pure: the
  * server hands in the league's teams, the tournament's players and what is saved now.
  *
- * Two sheets:
- *   Teams  — league_team (the league's current team, prefilled by the template), team (the name to
- *            use), purse_left (lakhs), manager_email (optional)
- *   Squads — team, player_name, ipl_team (optional), price (optional, lakhs), player_id (optional)
+ * Three sheets:
+ *   Teams    — league_team (the league's current team, prefilled by the template), team (the name
+ *              to use), purse_left (lakhs), manager_email (optional)
+ *   Squads   — team, player_name, ipl_team (optional), price (optional, lakhs), player_id (optional)
+ *   Released — optional: team, player_name, ipl_team, player_id — players each team released last
+ *              season. The team holds an RTM (Right to Match) right on each in the main auction.
  *
  * Players are named the way people type them (sheets/names.ts). ipl_team is optional because
  * players change teams between seasons: without it, a name must be unique in the tournament.
@@ -21,7 +23,7 @@ import { PlayerLookup, TeamLookup, editDistance, normalizeName, type NamedPlayer
 import { REMOVED, fieldChanges, rowNumber, type RawRow, type SheetChange, type SheetIssue } from "./types";
 import { isBlank, parseWhole } from "./values";
 
-export type CarryOverSheet = "Teams" | "Squads";
+export type CarryOverSheet = "Teams" | "Squads" | "Released";
 
 export const CARRY_OVER_COLUMNS: Record<CarryOverSheet, ColumnSpec[]> = {
   Teams: [
@@ -62,6 +64,18 @@ export const CARRY_OVER_COLUMNS: Record<CarryOverSheet, ColumnSpec[]> = {
     { field: "price", header: "price", aliases: ["cost", "amount", "pricelakhs", "boughtfor", "soldfor", "retainprice", "retentionprice"], required: false, help: "Optional: what the player cost, in lakhs — for the record, not charged" },
     { field: "playerCode", header: "player_id", aliases: ["playercode", "id", "code"], required: false, help: "Optional: the player_id, for teammates with the same name" },
   ],
+  Released: [
+    { field: "team", header: "team", aliases: ["teamname", "leagueteam", "fantasyteam", "releasedby", "owner"], required: true, help: "The team from the Teams sheet that released the player" },
+    { field: "player", header: "player_name", aliases: ["player", "playername", "name", "players"], required: true, help: "The player's name, as in the tournament" },
+    {
+      field: "iplTeam",
+      header: "ipl_team",
+      aliases: ["iplteamcode", "realteam", "teamcode", "franchise", "country", "side", "playerteam"],
+      required: false,
+      help: "Optional: the player's team in this tournament (code or name). Needed only when two players share a name",
+    },
+    { field: "playerCode", header: "player_id", aliases: ["playercode", "id", "code"], required: false, help: "Optional: the player_id, for teammates with the same name" },
+  ],
 };
 
 /** Map rows onto `specs`; an empty sheet has no headers to read, so nothing is missing from it. */
@@ -94,6 +108,8 @@ export interface CarryOverPlayer extends NamedPlayer {
 export interface CarryOverContext {
   teamsSheet: RawRow[];
   squadsSheet: RawRow[];
+  /** The optional Released sheet ([] when the workbook has none). */
+  releasedSheet: RawRow[];
   /** Lakhs added to every team's purse left. */
   topUp: number;
   /** The league's teams, by name (placeholders "Team 1", "Team 2" … until renamed). */
@@ -112,6 +128,8 @@ export interface CarryOverContext {
     reservations: Map<string, string>;
     /** Squad rows bought in this league's auction: a carry-over can't go on top of those. */
     auctionRows: number;
+    /** RTM rights saved now (from the last import's Released sheet). */
+    rtmRights: Array<{ teamId: string; playerId: number }>;
   };
 }
 
@@ -126,13 +144,15 @@ export interface PlannedCarryTeam {
   /** Reserve the team for this (lower-cased) email; null = no reservation. */
   email: string | null;
   players: Array<{ playerId: number; price: number; row: number }>;
+  /** Released last season: this team holds the RTM right on each. Rows of the Released sheet. */
+  released: Array<{ playerId: number; row: number }>;
 }
 
 export interface CarryOverPlan {
   teams: PlannedCarryTeam[];
   issues: SheetIssue[];
   changes: SheetChange[];
-  counts: { teams: number; retained: number; renamed: number; reserved: number };
+  counts: { teams: number; retained: number; renamed: number; reserved: number; released: number };
   preview: Array<Record<string, string | number | boolean | null>>;
   /** What the hash covers: the whole import, in a stable order. */
   canonical: unknown;
@@ -297,6 +317,40 @@ export function planCarryOver(ctx: CarryOverContext): CarryOverPlan {
     const k = normalizeName(p.name);
     sameName.set(k, [...(sameName.get(k) ?? []), p]);
   }
+  /** A Squads or Released row's player: by player_id, by ipl_team + name, or by a name unique in the tournament. */
+  const resolvePlayer = (sheet: "Squads" | "Released", row: number, values: Record<string, unknown>, playerText: string, codeText: string): CarryOverPlayer | undefined => {
+    if (codeText) {
+      const byCode = lookup.code(codeText);
+      if (!byCode) issues.push(err(sheet, row, `No player with player_id "${codeText}" in this tournament`, header(sheet, "playerCode")));
+      return byCode;
+    }
+    if (!playerText) {
+      issues.push(err(sheet, row, "The player's name is blank", header(sheet, "player")));
+      return undefined;
+    }
+    if (!isBlank(values.iplTeam)) {
+      const code = realLookup.resolve(values.iplTeam);
+      if (!code) {
+        issues.push(err(sheet, row, realLookup.unknownMessage(values.iplTeam).replace("isn't in the Teams sheet", "isn't in this tournament"), header(sheet, "iplTeam")));
+        return undefined;
+      }
+      const res = lookup.resolve(realIdByCode.get(code)!, playerText, (id) => realLabel.get(id) ?? "?");
+      if ("error" in res) {
+        issues.push(err(sheet, row, res.error, header(sheet, "player")));
+        return undefined;
+      }
+      return res.player;
+    }
+    const hits = sameName.get(normalizeName(playerText)) ?? [];
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) {
+      issues.push(err(sheet, row, `${hits.length} players are called "${playerText}" (${hits.map((h) => realLabel.get(h.teamId)).join(", ")}) — add their ipl_team`, header(sheet, "iplTeam")));
+    } else {
+      issues.push(err(sheet, row, `No player called "${playerText}" in this tournament${suggest(playerText, ctx.players)}`, header(sheet, "player")));
+    }
+    return undefined;
+  };
+
   const picks = new Map<string, Array<{ playerId: number; price: number; row: number }>>();
   const playerRow = new Map<number, number>();
   squadsMapped.rows.forEach(({ row: raw, values }, i) => {
@@ -309,31 +363,7 @@ export function planCarryOver(ctx: CarryOverContext): CarryOverPlan {
     if (!teamText) issues.push(err("Squads", row, "The team is blank", header("Squads", "team")));
     else if (!teamRow) issues.push(err("Squads", row, `"${teamText}" isn't a team in the Teams sheet`, header("Squads", "team")));
 
-    let player: CarryOverPlayer | undefined;
-    if (codeText) {
-      player = lookup.code(codeText);
-      if (!player) issues.push(err("Squads", row, `No player with player_id "${codeText}" in this tournament`, header("Squads", "playerCode")));
-    } else if (!playerText) {
-      issues.push(err("Squads", row, "The player's name is blank", header("Squads", "player")));
-    } else if (!isBlank(values.iplTeam)) {
-      const code = realLookup.resolve(values.iplTeam);
-      if (!code) issues.push(err("Squads", row, realLookup.unknownMessage(values.iplTeam).replace("isn't in the Teams sheet", "isn't in this tournament"), header("Squads", "iplTeam")));
-      else {
-        const res = lookup.resolve(realIdByCode.get(code)!, playerText, (id) => realLabel.get(id) ?? "?");
-        if ("error" in res) issues.push(err("Squads", row, res.error, header("Squads", "player")));
-        else player = res.player;
-      }
-    } else {
-      const hits = sameName.get(normalizeName(playerText)) ?? [];
-      if (hits.length === 1) player = hits[0];
-      else if (hits.length > 1) {
-        issues.push(
-          err("Squads", row, `${hits.length} players are called "${playerText}" (${hits.map((h) => realLabel.get(h.teamId)).join(", ")}) — add their ipl_team`, header("Squads", "iplTeam")),
-        );
-      } else {
-        issues.push(err("Squads", row, `No player called "${playerText}" in this tournament${suggest(playerText, ctx.players)}`, header("Squads", "player")));
-      }
-    }
+    const player = resolvePlayer("Squads", row, values, playerText, codeText);
 
     const price = parseWhole(values.price, 0);
     if (price === null) issues.push(err("Squads", row, "price must be a whole number of lakhs (or blank)", header("Squads", "price")));
@@ -347,6 +377,42 @@ export function planCarryOver(ctx: CarryOverContext): CarryOverPlan {
     const list = picks.get(teamRow.leagueTeamId) ?? [];
     list.push({ playerId: player.id, price: price ?? 0, row });
     picks.set(teamRow.leagueTeamId, list);
+  });
+
+  // ── Released sheet (optional): last season's releases → RTM rights ───────
+  const releasedMapped = mapRows(CARRY_OVER_COLUMNS.Released, ctx.releasedSheet);
+  for (const m of releasedMapped.missing) issues.push(err("Released", 0, `The Released sheet has no "${m}" column`, m));
+  if (releasedMapped.unknown.length) issues.push(warn("Released", 0, `Columns ignored: ${releasedMapped.unknown.join(", ")}`));
+  const releases = new Map<string, Array<{ playerId: number; row: number }>>();
+  const releasedRow = new Map<number, { row: number; teamId: string }>();
+  releasedMapped.rows.forEach(({ row: raw, values }, i) => {
+    const row = rowNumber(raw, i);
+    const teamText = normalizeTeamName(values.team);
+    const playerText = cellText(values.player);
+    const codeText = cellText(values.playerCode);
+    if (!teamText && !playerText && !codeText) return; // blank line
+    const teamRow = rowByTeamKey.get(nameKey(teamText));
+    if (!teamText) issues.push(err("Released", row, "The team is blank", header("Released", "team")));
+    else if (!teamRow) issues.push(err("Released", row, `"${teamText}" isn't a team in the Teams sheet`, header("Released", "team")));
+    const player = resolvePlayer("Released", row, values, playerText, codeText);
+    if (!player || !teamRow?.leagueTeamId) return;
+    const retainedOn = playerRow.get(player.id);
+    if (retainedOn !== undefined) {
+      issues.push(err("Released", row, `${player.name} is retained (Squads row ${retainedOn}) — a retained player can't also be released`, header("Released", "player")));
+      return;
+    }
+    const before = releasedRow.get(player.id);
+    if (before) {
+      // The team as the sheet names it (its new name), not the league's placeholder.
+      const other = teamRows.find((r) => r.leagueTeamId === before.teamId);
+      const by = before.teamId === teamRow.leagueTeamId ? "" : ` by ${other?.name || leagueTeamById.get(before.teamId)?.name || "another team"}`;
+      issues.push(err("Released", row, `${player.name} is already released${by} on row ${before.row} — one team holds his Right to Match`, header("Released", "player")));
+      return;
+    }
+    releasedRow.set(player.id, { row, teamId: teamRow.leagueTeamId });
+    const list = releases.get(teamRow.leagueTeamId) ?? [];
+    list.push({ playerId: player.id, row });
+    releases.set(teamRow.leagueTeamId, list);
   });
 
   // ── Per team: squad rules, purse ─────────────────────────────────────────
@@ -397,6 +463,7 @@ export function planCarryOver(ctx: CarryOverContext): CarryOverPlan {
       openingPurse: opening,
       email: r.email,
       players: players.sort((a, b) => a.playerId - b.playerId),
+      released: (releases.get(r.leagueTeamId) ?? []).sort((a, b) => a.playerId - b.playerId),
     });
   }
   planned.sort((a, b) => a.row - b.row);
@@ -438,6 +505,16 @@ export function planCarryOver(ctx: CarryOverContext): CarryOverPlan {
     }
   }
 
+  const newHolder = new Map(planned.flatMap((t) => t.released.map((p) => [p.playerId, { teamId: t.teamId, row: p.row }] as const)));
+  for (const old of ex.rtmRights) {
+    const now = newHolder.get(old.playerId);
+    const oldTeam = leagueTeamById.get(old.teamId)?.name ?? "?";
+    if (!now) changes.push({ row: 0, item: `RTM right: ${playerLabel(old.playerId)} · ${oldTeam}`, change: REMOVED });
+    else if (now.teamId !== old.teamId) {
+      changes.push({ row: now.row, item: `RTM right: ${playerLabel(old.playerId)}`, change: fieldChanges([["team", oldTeam, teamName.get(now.teamId) ?? "?"]]) });
+    }
+  }
+
   const retained = planned.reduce((s, t) => s + t.players.length, 0);
   const preview = planned.map((t) => {
     const lt = leagueTeamById.get(t.teamId)!;
@@ -451,6 +528,7 @@ export function planCarryOver(ctx: CarryOverContext): CarryOverPlan {
       opening_purse: t.openingPurse,
       retained: t.players.length,
       ...Object.fromEntries(ROLES.map((role) => [role, roles.filter((x) => x === role).length])),
+      released: t.released.length,
     };
   });
 
@@ -463,11 +541,14 @@ export function planCarryOver(ctx: CarryOverContext): CarryOverPlan {
       retained,
       renamed: planned.filter((t) => t.name !== t.oldName).length,
       reserved: planned.filter((t) => t.email).length,
+      released: planned.reduce((s, t) => s + t.released.length, 0),
     },
     preview,
     canonical: {
       topUp: ctx.topUp,
-      teams: [...planned].sort((a, b) => a.teamId.localeCompare(b.teamId)).map((t) => [t.teamId, t.name, t.purseLeft, t.email, t.players.map((p) => [p.playerId, p.price])]),
+      teams: [...planned]
+        .sort((a, b) => a.teamId.localeCompare(b.teamId))
+        .map((t) => [t.teamId, t.name, t.purseLeft, t.email, t.players.map((p) => [p.playerId, p.price]), t.released.map((p) => p.playerId)]),
     },
   };
 }

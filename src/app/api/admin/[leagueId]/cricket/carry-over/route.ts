@@ -2,9 +2,9 @@
  * Carry-over for a Simple Cricket Auction league moved in mid-cycle (league admins and the
  * superadmin). See lib/sports/cricket/carry-over.ts.
  *
- * GET  — the league's carry-over: teams, purses left, top-up, retained players, reservations, and
- *        whether it can still change (not once the auction has started).
- * POST — { mode: "validate" | "commit", teams, squads, topUp, fileName?, validationHash?, confirmChanges? }
+ * GET  — the league's carry-over: teams, purses left, top-up, retained players, released players
+ *        (RTM rights), reservations, and whether it can still change (not once the auction has started).
+ * POST — { mode: "validate" | "commit", teams, squads, released?, topUp, fileName?, validationHash?, confirmChanges? }
  *          validate: a dry run with every problem and a hash; commit: save it (409 stale hash,
  *          422 errors, 428 changes to saved data without confirmChanges)
  *        { action: "top-up", topUp }  change the top-up (every carried purse follows)

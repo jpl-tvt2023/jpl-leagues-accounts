@@ -232,6 +232,13 @@
       "when": 1792224000000,
       "tag": "0032_cricket_carry_over",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1792310400000,
+      "tag": "0033_cricket_rtm",
+      "breakpoints": true
     }
   ]
 }

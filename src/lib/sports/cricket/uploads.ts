@@ -156,6 +156,7 @@ async function planUpload(t: CricketTournament, kind: SheetKind, rows: RawRow[],
       teamIdByCode,
       playersWithPoints: scored,
       ownedPlayerIds: usage.ownedPlayerIds,
+      heldPlayerIds: usage.heldPlayerIds,
       auctionStarted: usage.auctionStarted,
     });
     const values = (r: (typeof plan.inserts)[number]) => ({

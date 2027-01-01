@@ -2,7 +2,8 @@
  * Carry-over: bringing a Simple Cricket Auction league in mid-cycle. Its teams arrive with the
  * players they retained and the purse they had left in their old league; every purse gets the
  * league's top-up; and a team can be kept for its manager's email (team_reservations), so they land
- * on it when they join. Then one ordinary auction runs over everyone nobody kept.
+ * on it when they join. The players a team released last season give it a Right to Match on them
+ * (cricket_rtm_rights) in the main auction. Then one ordinary auction runs over everyone nobody kept.
  *
  * Validated and committed like the tournament uploads (uploads.ts): `validate` is a dry run with
  * every problem and a hash; `commit` re-plans, refuses on a stale hash (409), errors (422), or
@@ -24,6 +25,7 @@ import {
   cricketTeamState,
   cricketLeagueConfig,
   cricketAuctionSessions,
+  cricketRtmRights,
 } from "@/lib/db";
 import { generateId } from "@/lib/id";
 import { CricketAdminError, requireCricketLeague } from "./admin";
@@ -40,6 +42,8 @@ export interface CarryOverInput {
   mode?: unknown;
   teams?: unknown;
   squads?: unknown;
+  /** The optional Released sheet's rows. */
+  released?: unknown;
   topUp?: unknown;
   fileName?: unknown;
   validationHash?: unknown;
@@ -84,6 +88,8 @@ export interface CarryOverState {
     openingPurse: number;
     purse: number;
     retained: Array<{ playerId: number; code: string; name: string; teamCode: string; role: string; price: number }>;
+    /** Released last season: the team's RTM rights. */
+    released: Array<{ playerId: number; code: string; name: string; teamCode: string; role: string }>;
   }>;
   /** The tournament's players, for the template's reference sheet. */
   players: Array<{ code: string; name: string; teamCode: string; role: string }>;
@@ -131,7 +137,7 @@ async function leagueTeamsOf(leagueId: string) {
 export async function carryOverState(leagueId: string): Promise<CarryOverState> {
   const info = await requireCricketLeague(leagueId);
   const lid = info.league.id;
-  const [leagueTeams, states, reservations, retained, players, locked] = await Promise.all([
+  const [leagueTeams, states, reservations, retained, rights, players, locked] = await Promise.all([
     leagueTeamsOf(lid),
     db.select().from(cricketTeamState).where(eq(cricketTeamState.leagueId, lid)),
     db.select().from(teamReservations).where(eq(teamReservations.leagueId, lid)),
@@ -149,6 +155,12 @@ export async function carryOverState(leagueId: string): Promise<CarryOverState> 
       .innerJoin(cricketPlayers, eq(cricketPlayers.id, cricketSquadPlayers.playerId))
       .innerJoin(cricketTeams, eq(cricketTeams.id, cricketPlayers.teamId))
       .where(and(eq(cricketSquadPlayers.leagueId, lid), eq(cricketSquadPlayers.acquiredVia, "retained"))),
+    db
+      .select({ teamId: cricketRtmRights.teamId, playerId: cricketPlayers.id, code: cricketPlayers.code, name: cricketPlayers.name, teamCode: cricketTeams.code, role: cricketPlayers.role })
+      .from(cricketRtmRights)
+      .innerJoin(cricketPlayers, eq(cricketPlayers.id, cricketRtmRights.playerId))
+      .innerJoin(cricketTeams, eq(cricketTeams.id, cricketPlayers.teamId))
+      .where(eq(cricketRtmRights.leagueId, lid)),
     db
       .select({ code: cricketPlayers.code, name: cricketPlayers.name, teamCode: cricketTeams.code, role: cricketPlayers.role })
       .from(cricketPlayers)
@@ -179,6 +191,10 @@ export async function carryOverState(leagueId: string): Promise<CarryOverState> 
         retained: retained
           .filter((r) => r.teamId === t.id)
           .map((r) => ({ playerId: r.playerId, code: r.code, name: r.name, teamCode: r.teamCode, role: r.role, price: r.price })),
+        released: rights
+          .filter((r) => r.teamId === t.id)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((r) => ({ playerId: r.playerId, code: r.code, name: r.name, teamCode: r.teamCode, role: r.role })),
       };
     }),
     players,
@@ -197,7 +213,7 @@ function rowsOf(raw: unknown, sheet: string): RawRow[] {
   return raw.filter((r): r is RawRow => !!r && typeof r === "object" && !Array.isArray(r));
 }
 
-async function plan(info: CricketLeagueInfo, teamsSheet: RawRow[], squadsSheet: RawRow[], topUp: number): Promise<CarryOverPlan> {
+async function plan(info: CricketLeagueInfo, teamsSheet: RawRow[], squadsSheet: RawRow[], releasedSheet: RawRow[], topUp: number): Promise<CarryOverPlan> {
   const lid = info.league.id;
   const emails = [
     ...new Set(
@@ -206,7 +222,7 @@ async function plan(info: CricketLeagueInfo, teamsSheet: RawRow[], squadsSheet: 
         .filter(Boolean),
     ),
   ];
-  const [leagueTeams, realTeams, players, people, retained, states, reservations, [auction]] = await Promise.all([
+  const [leagueTeams, realTeams, players, people, retained, states, reservations, [auction], rights] = await Promise.all([
     leagueTeamsOf(lid),
     db.select({ id: cricketTeams.id, code: cricketTeams.code, name: cricketTeams.name }).from(cricketTeams).where(eq(cricketTeams.tournamentId, info.tournament.id)),
     db
@@ -227,10 +243,12 @@ async function plan(info: CricketLeagueInfo, teamsSheet: RawRow[], squadsSheet: 
     db.select({ teamId: cricketTeamState.teamId, carriedPurse: cricketTeamState.carriedPurse }).from(cricketTeamState).where(eq(cricketTeamState.leagueId, lid)),
     db.select({ teamId: teamReservations.teamId, email: teamReservations.email }).from(teamReservations).where(eq(teamReservations.leagueId, lid)),
     db.select({ n: count() }).from(cricketSquadPlayers).where(and(eq(cricketSquadPlayers.leagueId, lid), eq(cricketSquadPlayers.acquiredVia, "auction"))),
+    db.select({ teamId: cricketRtmRights.teamId, playerId: cricketRtmRights.playerId }).from(cricketRtmRights).where(eq(cricketRtmRights.leagueId, lid)),
   ]);
   return planCarryOver({
     teamsSheet,
     squadsSheet,
+    releasedSheet,
     topUp,
     leagueTeams,
     realTeams,
@@ -244,6 +262,7 @@ async function plan(info: CricketLeagueInfo, teamsSheet: RawRow[], squadsSheet: 
       carriedPurse: new Map(states.map((s) => [s.teamId, s.carriedPurse])),
       reservations: new Map(reservations.map((r) => [r.teamId, r.email])),
       auctionRows: auction.n,
+      rtmRights: rights,
     },
   });
 }
@@ -261,7 +280,7 @@ export async function runCarryOver(leagueId: string, input: CarryOverInput, user
   const locked = await lockedReason(info.league.id);
   if (locked) fail(locked, 409);
   const topUp = parseTopUp(input.topUp ?? 0);
-  const planned = await plan(info, rowsOf(input.teams, "Teams"), rowsOf(input.squads ?? [], "Squads"), topUp);
+  const planned = await plan(info, rowsOf(input.teams, "Teams"), rowsOf(input.squads ?? [], "Squads"), rowsOf(input.released ?? [], "Released"), topUp);
   const errorCount = planned.issues.filter((i) => i.level === "error").length;
   const result: CarryOverResult = {
     committed: false,
@@ -318,6 +337,10 @@ export async function runCarryOver(leagueId: string, input: CarryOverInput, user
     const reserved = planned.teams.filter((t) => t.email).map((t) => ({ teamId: t.teamId, leagueId: lid, email: t.email!, createdAt: now }));
     if (reserved.length) await tx.insert(teamReservations).values(reserved);
 
+    await tx.delete(cricketRtmRights).where(eq(cricketRtmRights.leagueId, lid));
+    const rights = planned.teams.flatMap((t) => t.released.map((p) => ({ leagueId: lid, teamId: t.teamId, playerId: p.playerId, createdAt: now })));
+    for (let i = 0; i < rights.length; i += 200) await tx.insert(cricketRtmRights).values(rights.slice(i, i + 200));
+
     await tx
       .update(cricketLeagueConfig)
       .set({ carryOverTopUp: topUp, carriedOverAt: now, stateVersion: sql`${cricketLeagueConfig.stateVersion} + 1`, updatedAt: now })
@@ -350,7 +373,7 @@ export async function setCarryOverTopUp(leagueId: string, rawTopUp: unknown): Pr
   ]);
 }
 
-/** Undo the carry-over: retained players and reservations go, every team is back on the league purse. */
+/** Undo the carry-over: retained players, RTM rights and reservations go, every team is back on the league purse. */
 export async function clearCarryOver(leagueId: string): Promise<void> {
   const info = await requireCarryLeague(leagueId);
   const locked = await lockedReason(info.league.id);
@@ -360,6 +383,7 @@ export async function clearCarryOver(leagueId: string): Promise<void> {
   await db.batch([
     db.delete(cricketSquadPlayers).where(and(eq(cricketSquadPlayers.leagueId, lid), eq(cricketSquadPlayers.acquiredVia, "retained"))),
     db.delete(teamReservations).where(eq(teamReservations.leagueId, lid)),
+    db.delete(cricketRtmRights).where(eq(cricketRtmRights.leagueId, lid)),
     db.update(cricketTeamState).set({ carriedPurse: null, purse: info.config.purse, spent: 0, penaltySlots: 0, updatedAt: now }).where(eq(cricketTeamState.leagueId, lid)),
     db.update(cricketLeagueConfig).set({ carryOverTopUp: 0, carriedOverAt: null, updatedAt: now }).where(eq(cricketLeagueConfig.leagueId, lid)),
     bumpStateVersion(lid),

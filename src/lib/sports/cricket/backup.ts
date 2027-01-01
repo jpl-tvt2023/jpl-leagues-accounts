@@ -11,6 +11,9 @@
  * Version 2 adds the carry-over: retained squad players (restored with no lot or session, as the
  * import writes them), each team's carried purse, the league's top-up, and reserved teams. A
  * version 1 backup still restores, as a league with no carry-over.
+ *
+ * Version 3 adds RTM (Right to Match) rights from the carry-over's Released sheet. Every field it
+ * adds is optional on restore; a version 1 or 2 backup predates RTM and restores with no rights.
  */
 
 import * as XLSX from "xlsx";
@@ -31,19 +34,20 @@ import {
   cricketAuctionTurnEvents,
   cricketLeagueConfig,
   cricketBackups,
+  cricketRtmRights,
   teamReservations,
 } from "@/lib/db";
 import { generateId } from "@/lib/id";
 import { CricketAdminError, requireCricketLeague, settingsOf } from "./admin";
 import type { CricketLeagueSettings } from "./league-settings";
 
-export const BACKUP_VERSION = 2;
+export const BACKUP_VERSION = 3;
 
 export type SnapshotTrigger = "manual" | "player-auction-complete" | "carry-over";
 
 export interface CricketBackup {
-  /** 2 since the carry-over; 1 backups have none of its fields and restore as not carried over. */
-  version: 1 | 2;
+  /** 3 since RTM, 2 since the carry-over; 1 backups have none of their fields and restore as not carried over. */
+  version: 1 | 2 | 3;
   takenAt: string;
   league: { id: string; slug: string; name: string };
   tournament: { id: string; name: string; dataVersion: number };
@@ -55,6 +59,8 @@ export interface CricketBackup {
   carryOver?: { topUp: number; carriedOverAt: string | null } | null;
   /** v2: teams kept for a person's email (carry-over). */
   reservations?: Array<{ teamId: string; email: string }>;
+  /** v3: RTM rights — the team that released each player last season (carry-over). */
+  rtmRights?: Array<{ teamId: string; playerCode: string; playerName: string }>;
   franchises: Array<{ teamId: string; teamCode: string; teamName: string; price: number }>;
   penalties: Array<{ teamId: string; createdAt: string; redeemedAt: string | null; redemptionPrice: number | null }>;
   sessions: Array<{
@@ -85,7 +91,7 @@ const parseIds = (raw: string): string[] => {
 export async function buildBackup(leagueId: string): Promise<CricketBackup> {
   const info = await requireCricketLeague(leagueId);
   const lid = info.league.id;
-  const [teamRows, squads, franchises, penalties, sessions, reservations] = await Promise.all([
+  const [teamRows, squads, franchises, penalties, sessions, reservations, rights] = await Promise.all([
     db
       .select({
         id: teams.id,
@@ -118,6 +124,11 @@ export async function buildBackup(leagueId: string): Promise<CricketBackup> {
     db.select().from(cricketTeamPenalties).where(eq(cricketTeamPenalties.leagueId, lid)).orderBy(asc(cricketTeamPenalties.createdAt)),
     db.select().from(cricketAuctionSessions).where(eq(cricketAuctionSessions.leagueId, lid)).orderBy(asc(cricketAuctionSessions.createdAt)),
     db.select({ teamId: teamReservations.teamId, email: teamReservations.email }).from(teamReservations).where(eq(teamReservations.leagueId, lid)),
+    db
+      .select({ teamId: cricketRtmRights.teamId, code: cricketPlayers.code, name: cricketPlayers.name })
+      .from(cricketRtmRights)
+      .innerJoin(cricketPlayers, eq(cricketPlayers.id, cricketRtmRights.playerId))
+      .where(eq(cricketRtmRights.leagueId, lid)),
   ]);
   return {
     version: BACKUP_VERSION,
@@ -130,6 +141,7 @@ export async function buildBackup(leagueId: string): Promise<CricketBackup> {
     squads: squads.map((s) => ({ teamId: s.teamId, playerCode: s.code, playerName: s.name, price: s.price, acquiredVia: s.acquiredVia })),
     carryOver: info.config.carriedOverAt ? { topUp: info.config.carryOverTopUp, carriedOverAt: info.config.carriedOverAt } : null,
     reservations,
+    rtmRights: rights.map((r) => ({ teamId: r.teamId, playerCode: r.code, playerName: r.name })),
     franchises: franchises.map((f) => ({ teamId: f.teamId, teamCode: f.code, teamName: f.name, price: f.price })),
     penalties: penalties.map((p) => ({ teamId: p.teamId, createdAt: p.createdAt.toISOString(), redeemedAt: iso(p.redeemedAt), redemptionPrice: p.redemptionPrice })),
     sessions: sessions.map((s) => ({
@@ -174,6 +186,10 @@ export async function backupZip(b: CricketBackup): Promise<ArrayBuffer> {
     "penalties.xlsx",
     sheet(b.penalties.map((p) => ({ team: teamName.get(p.teamId) ?? p.teamId, incurred: p.createdAt, redeemed: p.redeemedAt ?? "", price: p.redemptionPrice ?? "" })), "Penalties"),
   );
+  // Only when there are any: a league without RTM keeps the same files as before.
+  if (b.rtmRights?.length) {
+    zip.file("rtm-rights.xlsx", sheet(b.rtmRights.map((r) => ({ team: teamName.get(r.teamId) ?? r.teamId, player: r.playerName, player_id: r.playerCode })), "RTM rights"));
+  }
   zip.file("settings.xlsx", sheet(Object.entries(b.settings).map(([key, value]) => ({ setting: key, value: typeof value === "object" ? JSON.stringify(value) : value })), "Settings"));
   return zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
 }
@@ -220,7 +236,7 @@ export async function listSnapshots(leagueId: string) {
   return rows.map((r) => {
     const b = JSON.parse(r.payload) as CricketBackup;
     const retained = b.squads.filter((s) => s.acquiredVia === "retained").length;
-    return { id: r.id, trigger: r.trigger, createdAt: r.createdAt, squads: b.squads.length, retained, franchises: b.franchises.length };
+    return { id: r.id, trigger: r.trigger, createdAt: r.createdAt, squads: b.squads.length, retained, franchises: b.franchises.length, rtmRights: b.rtmRights?.length ?? 0 };
   });
 }
 
@@ -241,7 +257,7 @@ function shapeOk(b: unknown): b is CricketBackup {
   const x = b as CricketBackup;
   return (
     !!x &&
-    (x.version === 1 || x.version === 2) &&
+    (x.version === 1 || x.version === 2 || x.version === 3) &&
     Array.isArray(x.teams) &&
     Array.isArray(x.squads) &&
     Array.isArray(x.franchises) &&
@@ -295,6 +311,15 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
   }
   const reservations = b.reservations ?? [];
   for (const r of reservations) if (!teamIds.has(r.teamId)) errors.push(`A team kept for ${r.email} isn't in this league`);
+  // Before v3 there were no RTM rights: restoring an older backup restores none.
+  const rights = b.rtmRights ?? [];
+  const seenRights = new Set<string>();
+  for (const r of rights) {
+    if (!teamIds.has(r.teamId)) errors.push(`${r.playerName}'s Right to Match is held by a team that isn't in this league`);
+    if (!playerByCode.has(r.playerCode)) errors.push(`No player ${r.playerName} (${r.playerCode}) in ${info.tournament.name} any more`);
+    if (seenRights.has(r.playerCode)) errors.push(`${r.playerName} has two Right to Match holders`);
+    seenRights.add(r.playerCode);
+  }
   const counts = { teams: b.teams.length, squads: b.squads.length, franchises: b.franchises.length, penalties: b.penalties.length, sessions: b.sessions.length };
   if (errors.length) return { errors: [...new Set(errors)], counts };
 
@@ -375,6 +400,8 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
     ...chunk(franchiseRows).map((c) => db.insert(cricketFranchiseOwnership).values(c)),
     db.delete(teamReservations).where(eq(teamReservations.leagueId, lid)),
     ...(reservations.length ? [db.insert(teamReservations).values(reservations.map((r) => ({ teamId: r.teamId, leagueId: lid, email: r.email.toLowerCase() })))] : []),
+    db.delete(cricketRtmRights).where(eq(cricketRtmRights.leagueId, lid)),
+    ...chunk(rights).map((c) => db.insert(cricketRtmRights).values(c.map((r) => ({ leagueId: lid, teamId: r.teamId, playerId: playerByCode.get(r.playerCode)!, createdAt: now })))),
     ...(b.penalties.length
       ? [
           db.insert(cricketTeamPenalties).values(

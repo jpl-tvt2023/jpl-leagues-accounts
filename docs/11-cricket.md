@@ -73,8 +73,8 @@ the Cricket dashboard's **Tournaments** tab (`/superadmin/cricket?tab=tournament
 - **What the superadmin sees.** A file that fails validation pops up its problems (row, column, what's
   wrong). An upload that only adds data saves straight away. One that changes or removes saved rows
   pops up the list of changes first; **Save anyway** commits with `confirmChanges`, **Cancel** doesn't.
-- **Safety.** A row still in use can't be deleted (a team with players or fixtures, a player with points
-  or in a squad, a fixture with points). A scored fixture can't change teams. Moving an owned player to
+- **Safety.** A row still in use can't be deleted (a team with players or fixtures, a player with points,
+  in a squad or holding a Right to Match in a league — `heldPlayerIds` — and a fixture with points). A scored fixture can't change teams. Moving an owned player to
   another team after an auction started is an *overridable* error: the superadmin may tick "override",
   which is recorded in the audit row.
 - **Times.** The sheet is IST (UTC+5:30); `ist.ts` reads ISO text, day-first text and Excel serials and
@@ -181,6 +181,9 @@ Backups are **version 2** since the carry-over: squads carry `acquiredVia`, team
 are restored with no lot and no session, and a synthetic completed player session is only made for
 *bought* players — so a backup taken after an import but before the auction restores with the
 auction still to run. Version 1 backups still restore, as a league with no carry-over.
+Backups are **version 3** since RTM: they add the league's RTM rights (`rtmRights`, by player code;
+`rtm-rights.xlsx` in the zip when there are any). Every field v3 adds is optional on restore; a
+version 1 or 2 backup predates RTM and restores with no rights.
 
 ## Carry-over (a league moved in mid-cycle)
 
@@ -196,6 +199,9 @@ nobody kept (the unsold and released players — the pool already excludes owned
   - **Squads**: `team`, `player_name`, `ipl_team` (optional — players change teams between seasons;
     without it the name must be unique in the tournament), `price` (optional, lakhs, for the record;
     blank = 0, shown as "—"), `player_id` (optional, for teammates with one name).
+  - **Released** (optional): `team`, `player_name`, `ipl_team`, `player_id` — the players each team
+    released last season. Each becomes an **RTM right** (`cricket_rtm_rights`): that team may match
+    the winning bid for him in the main auction, when the admin gives RTM cards (see RTM below).
   - The template also has the tournament's **Players** (reference only) and **Notes**.
 - **Matching.** A Teams row is the league team named in `league_team`; else the team of the same
   name; else the next placeholder ("Team 1", "Team 2" …). Every league team needs a row; a team can't
@@ -203,21 +209,23 @@ nobody kept (the unsold and released players — the pool already excludes owned
 - **Errors** (nothing saved): unknown/duplicate teams, names over 60, a missing or bad `purse_left`,
   a bad or repeated email, an email that is a superadmin's or already on another team of the league,
   unknown or ambiguous players (with "did you mean"), a player on two rows, a squad bigger than the
-  squad size, or auction purchases already made. **Warnings** (saved): role, overseas or per-team
+  squad size, auction purchases already made, or on the Released sheet a player twice, released by two
+  teams, or both retained and released. **Warnings** (saved): role, overseas or per-team
   limits broken, role minimums that can no longer fit, a purse that can't complete the squad at the
   cheapest base price, a full squad (it sits out), renaming a team that already has a manager.
 - **Saving** follows the upload contract (`validate` → `commit`; 409 stale, 422 errors, 428 changes
   without `confirmChanges`) and is one transaction: retained squad rows (`acquired_via = 'retained'`,
   no lot), team renames (parked on a unique name first, so two teams can swap), each team's
-  `carried_purse` and purse = purse left + **top-up**, reservations, and the league's
+  `carried_purse` and purse = purse left + **top-up**, reservations, RTM rights, and the league's
   `carry_over_top_up` / `carried_over_at`. A `carry-over` snapshot is stored afterwards.
 - **Top-up** is one number for every team (on the tab, not in the file); changing it alone
-  recomputes every carried purse. **Remove carry-over** puts everyone back on the league purse.
+  recomputes every carried purse. **Remove carry-over** puts everyone back on the league purse and
+  removes the RTM rights.
 - **Reserved teams.** A team with a `manager_email` is kept for that person (`team_reservations`):
   joining through the invite with that Google email lands them on it; nobody else is given it.
 - **Locks** once any auction session leaves "pending". Until then it can be uploaded again — what
-  changes (names, purses, the top-up, kept players removed/moved/repriced, reservations) is listed
-  for confirmation first.
+  changes (names, purses, the top-up, kept players removed/moved/repriced, reservations, RTM rights
+  removed/moved) is listed for confirmation first.
 - **Afterwards**: retained players score like any squad player, count towards the squad size, show
   a "Retained" tag, are left out of "bought" in the final results and of spending in Finance, can't be
   nominated ("already in a squad"), and survive an auction reset. Resets and settings saves put each

@@ -233,6 +233,14 @@ export const cricketAuctionSessions = sqliteTable("cricket_auction_sessions", {
   // ring; `ringReturnIndex` holds where the ring resumes. Same mechanics as the FPL auction.
   makeupQueue: text("makeup_queue").notNull().default("[]"),
   ringReturnIndex: integer("ring_return_index"),
+  // RTM (Right to Match) in a player auction: cards per team (0 = off), whether the highest
+  // bidder gets one final raise after a Match, how long each decision may take, and when a card
+  // counts as used — "win" (the team gets the player) or "match" (it says Match). See auction/rtm.ts.
+  rtmCards: integer("rtm_cards").notNull().default(0),
+  rtmFinalRaise: integer("rtm_final_raise", { mode: "boolean" }).notNull().default(true),
+  rtmSeconds: integer("rtm_seconds").notNull().default(20),
+  rtmRaiseSeconds: integer("rtm_raise_seconds").notNull().default(20),
+  rtmCardUse: text("rtm_card_use", { enum: ["win", "match"] }).notNull().default("win"),
   startedAt: integer("started_at", { mode: "timestamp" }),
   completedAt: integer("completed_at", { mode: "timestamp" }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
@@ -255,7 +263,14 @@ export const cricketAuctionLots = sqliteTable("cricket_auction_lots", {
   currentHighBid: integer("current_high_bid").notNull(),
   currentHighBidderId: text("current_high_bidder_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
   status: text("status", { enum: ["open", "sold", "cancelled"] }).notNull().default("open"),
+  // The bidding deadline; during an RTM phase, that phase's deadline.
   expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
+  // RTM: null while bidding; once the right is in play the lot stays "open" (so the one-open-lot
+  // index and every open-lot guard still hold) and moves offer → raise → rematch.
+  rtmPhase: text("rtm_phase", { enum: ["offer", "raise", "rematch"] }),
+  rtmTeamId: text("rtm_team_id"), // the holder it was offered to (no FK, like squads' lot_id)
+  rtmMatched: integer("rtm_matched", { mode: "boolean" }).notNull().default(false),
+  wonVia: text("won_via", { enum: ["bid", "rtm"] }).notNull().default("bid"),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 }, (table) => ({
@@ -270,7 +285,8 @@ export const cricketAuctionBidLogs = sqliteTable("cricket_auction_bid_logs", {
   lotId: text("lot_id").notNull().references(() => cricketAuctionLots.id, { onDelete: "cascade" }),
   teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
   amount: integer("amount").notNull(),
-  type: text("type", { enum: ["nomination", "bid", "sold", "cancelled"] }).notNull(),
+  // rtm-*: the holder matched / let it go, the highest bidder raised / kept (see auction/rtm.ts).
+  type: text("type", { enum: ["nomination", "bid", "sold", "cancelled", "rtm-match", "rtm-pass", "rtm-raise", "rtm-keep"] }).notNull(),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
 }, (table) => ({
   lotIdx: index("cricket_auction_bid_logs_lot").on(table.lotId),
@@ -324,6 +340,22 @@ export const cricketSquadPlayers = sqliteTable("cricket_squad_players", {
 }, (table) => ({
   leaguePlayerUnique: uniqueIndex("cricket_squad_players_league_player").on(table.leagueId, table.playerId),
   teamIdx: index("cricket_squad_players_team").on(table.teamId),
+}));
+
+/**
+ * RTM (Right to Match) rights: the team that released a player last season may match the winning
+ * bid for him in this league's main player auction. Brought in by the carry-over's Released sheet;
+ * one holder per player per league.
+ */
+export const cricketRtmRights = sqliteTable("cricket_rtm_rights", {
+  leagueId: text("league_id").notNull().references(() => leagues.id, { onDelete: "cascade" }),
+  teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+  // No cascade: a player with a right can't be deleted by a tournament upload.
+  playerId: integer("player_id").notNull().references(() => cricketPlayers.id),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.leagueId, table.playerId] }),
+  teamIdx: index("cricket_rtm_rights_team").on(table.teamId),
 }));
 
 /** The franchise each team bought: one per team, one owner per franchise. */
@@ -383,3 +415,4 @@ export type CricketAuctionSession = typeof cricketAuctionSessions.$inferSelect;
 export type CricketAuctionLot = typeof cricketAuctionLots.$inferSelect;
 export type CricketSquadPlayer = typeof cricketSquadPlayers.$inferSelect;
 export type CricketFranchiseOwnership = typeof cricketFranchiseOwnership.$inferSelect;
+export type CricketRtmRight = typeof cricketRtmRights.$inferSelect;

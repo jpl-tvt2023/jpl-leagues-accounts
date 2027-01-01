@@ -15,10 +15,11 @@ const INPUT = "w-40 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-
 type Message = { type: "success" | "error"; text: string };
 
 /**
- * Carry-over, for a Simple league moved in mid-cycle: bring in each team's name, its purse left and
- * the players it kept (a workbook: Teams + Squads), set one top-up for every team, and optionally
- * keep each team for its manager's email. It can be uploaded again (the changes are listed first)
- * or removed until the auction starts.
+ * Carry-over, for a Simple league moved in mid-cycle: bring in each team's name, its purse left, the
+ * players it kept and (optionally) the ones it released last season, which give it a Right to Match
+ * (a workbook: Teams + Squads + Released), set one top-up for every team, and optionally keep each
+ * team for its manager's email. It can be uploaded again (the changes are listed first) or removed
+ * until the auction starts.
  */
 export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged }: { leagueId: string; leagueSlug: string; onMessage: (m: Message) => void; onChanged: () => void }) {
   const [state, setState] = useState<CarryOverState | null>(null);
@@ -26,7 +27,7 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
   const [topUp, setTopUp] = useState<string>("0");
   const [busy, setBusy] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
-  const [pending, setPending] = useState<{ fileName: string; teams: RawRow[]; squads: RawRow[]; topUp: number; result: CarryOverResult } | null>(null);
+  const [pending, setPending] = useState<{ fileName: string; teams: RawRow[]; squads: RawRow[]; released: RawRow[]; topUp: number; result: CarryOverResult } | null>(null);
   const [dialog, setDialog] = useState<"problems" | "changes" | null>(null);
   const [problemNote, setProblemNote] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<CarryOverResult["issues"]>([]);
@@ -64,7 +65,8 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
 
   const saved = (result: CarryOverResult) => {
     const c = result.counts;
-    onMessage({ type: "success", text: `Brought in ${c.teams} teams and ${c.retained} retained players${c.reserved ? `; ${c.reserved} team(s) kept for their manager's email` : ""}.` });
+    const players = c.released ? `, ${c.retained} retained players and ${c.released} released players (Right to Match)` : ` and ${c.retained} retained players`;
+    onMessage({ type: "success", text: `Brought in ${c.teams} teams${players}${c.reserved ? `; ${c.reserved} team(s) kept for their manager's email` : ""}.` });
     setWarnings(result.issues.filter((i) => i.level === "warning"));
     setPending(null);
     setDialog(null);
@@ -76,7 +78,16 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
     if (!pending) return;
     setBusy("committing");
     try {
-      const { status, body } = await post({ mode: "commit", teams: pending.teams, squads: pending.squads, topUp: pending.topUp, fileName: pending.fileName, validationHash: pending.result.validationHash, confirmChanges });
+      const { status, body } = await post({
+        mode: "commit",
+        teams: pending.teams,
+        squads: pending.squads,
+        released: pending.released,
+        topUp: pending.topUp,
+        fileName: pending.fileName,
+        validationHash: pending.result.validationHash,
+        confirmChanges,
+      });
       if (status === 200) return saved(body as CarryOverResult);
       if (status === 428 && body.result) {
         setPending({ ...pending, result: body.result });
@@ -121,13 +132,13 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
         setDialog("problems");
         return;
       }
-      const { status, body } = await post({ mode: "validate", teams: wb.teams, squads: wb.squads, topUp: topUpValue, fileName: file.name });
+      const { status, body } = await post({ mode: "validate", teams: wb.teams, squads: wb.squads, released: wb.released, topUp: topUpValue, fileName: file.name });
       if (status !== 200) {
         onMessage({ type: "error", text: body.error ?? "Couldn't check the file" });
         return;
       }
       const result = body as CarryOverResult;
-      const next = { fileName: file.name, teams: wb.teams, squads: wb.squads, topUp: topUpValue, result };
+      const next = { fileName: file.name, teams: wb.teams, squads: wb.squads, released: wb.released, topUp: topUpValue, result };
       setPending(next);
       if (!result.canCommit) {
         setProblemNote(null);
@@ -137,7 +148,15 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
       } else {
         // New data that passes just saves.
         setBusy("committing");
-        const saveRes = await post({ mode: "commit", teams: next.teams, squads: next.squads, topUp: next.topUp, fileName: next.fileName, validationHash: result.validationHash });
+        const saveRes = await post({
+          mode: "commit",
+          teams: next.teams,
+          squads: next.squads,
+          released: next.released,
+          topUp: next.topUp,
+          fileName: next.fileName,
+          validationHash: result.validationHash,
+        });
         if (saveRes.status === 200) saved(saveRes.body as CarryOverResult);
         else onMessage({ type: "error", text: saveRes.body.error ?? "Couldn't save the carry-over" });
       }
@@ -195,8 +214,9 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
           <ol className="mt-2 list-inside list-decimal space-y-1 text-sm text-gray-300">
             <li>Download the template. It has a row for every team of this league{carried ? ", filled in with what is saved now" : ""}.</li>
             <li>
-              Fill in <strong>Teams</strong> (name, purse left in lakhs, optionally the manager&apos;s Google email) and <strong>Squads</strong> (one row
-              per retained player).
+              Fill in <strong>Teams</strong> (name, purse left in lakhs, optionally the manager&apos;s Google email), <strong>Squads</strong> (one row
+              per retained player) and, optionally, <strong>Released</strong> (the players each team released last season: it holds a Right to Match
+              on them in the main auction).
             </li>
             <li>Set the top-up every team gets, then upload the file. Problems are listed; changes to what is saved are shown before anything is saved.</li>
           </ol>
@@ -253,6 +273,7 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
                 <th className="px-3 py-2 text-right">Purse left</th>
                 <th className="px-3 py-2 text-right">Opening purse</th>
                 <th className="px-3 py-2">Retained</th>
+                <th className="px-3 py-2">Released (RTM)</th>
               </tr>
             </thead>
             <tbody>
@@ -271,6 +292,16 @@ export function CricketCarryOverTab({ leagueId, leagueSlug, onMessage, onChanged
                       <>
                         <span className="text-gray-400">{t.retained.length} · </span>
                         {t.retained.map((p) => `${p.name} (${p.teamCode})`).join(", ")}
+                      </>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-xs text-gray-300">
+                    {t.released.length === 0 ? (
+                      <span className="text-gray-500">—</span>
+                    ) : (
+                      <>
+                        <span className="text-gray-400">{t.released.length} · </span>
+                        {t.released.map((p) => `${p.name} (${p.teamCode})`).join(", ")}
                       </>
                     )}
                   </td>

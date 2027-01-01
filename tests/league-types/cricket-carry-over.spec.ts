@@ -23,7 +23,7 @@ import {
   waitForCricketAuction,
   type CricketLeagueRef,
 } from "../harness";
-import { cricketLeagueConfig, cricketPlayers, cricketSquadPlayers, cricketTeamState } from "../../src/lib/db/schema-cricket";
+import { cricketLeagueConfig, cricketPlayers, cricketRtmRights, cricketSquadPlayers, cricketTeamState } from "../../src/lib/db/schema-cricket";
 import { teamMembers, teamReservations, teams, users } from "../../src/lib/db/schema";
 
 type Row = Record<string, string | number>;
@@ -128,7 +128,7 @@ test.describe.serial("cricket: carry-over", () => {
   test("admin: a good workbook renames teams, brings retained players and purses, and keeps teams for emails", async ({ request }) => {
     const saved = await commitCarryOver(request, league.slug, { teams: TEAMS, squads: SQUADS, topUp: 100 });
     expect(saved.committed).toBe(true);
-    expect(saved.counts).toEqual({ teams: 4, retained: 4, renamed: 4, reserved: 2 });
+    expect(saved.counts).toEqual({ teams: 4, retained: 4, released: 0, renamed: 4, reserved: 2 });
 
     const named = await teamsOf(league.id);
     expect(named.map((t) => t.name)).toEqual(["Alpha XI", "Bravo XI", "Charlie XI", "Delta XI"]);
@@ -314,5 +314,75 @@ test.describe.serial("cricket: carry-over", () => {
     // The host room shows that order before the start.
     await page.goto(`/admin/${fresh.slug}/cricket/auction`);
     await expect(page.getByRole("heading", { name: "Nomination order (set by the admin)" })).toBeVisible({ timeout: 30_000 });
+  });
+});
+
+test.describe.serial("cricket: carry-over Released sheet (RTM rights)", () => {
+  test.setTimeout(120_000);
+  let league: CricketLeagueRef;
+  const RELEASED: Row[] = [
+    { team: "Alpha XI", player_name: "MI Player 2" },
+    { team: "Bravo XI", player_name: "CSK Player 3", ipl_team: "CSK" },
+    { team: "Bravo XI", player_name: "RCB Player 6" },
+  ];
+  const rightsOf = async (leagueId: string) =>
+    (
+      await testDb()
+        .select({ code: cricketPlayers.code, team: teams.name })
+        .from(cricketRtmRights)
+        .innerJoin(cricketPlayers, eq(cricketPlayers.id, cricketRtmRights.playerId))
+        .innerJoin(teams, eq(teams.id, cricketRtmRights.teamId))
+        .where(eq(cricketRtmRights.leagueId, leagueId))
+    )
+      .map((r) => `${r.code}:${r.team}`)
+      .sort();
+
+  test.beforeAll(async ({ request }) => {
+    await apiSignInSuperadmin(request);
+    const tournamentId = (await seedMiniTournament(request, uniqueSlug("rtmr"))).id;
+    league = await createCricketAuctionLeague(request, { tournamentId, format: "cricket-simple" });
+  });
+
+  test("admin: released players become RTM rights; a player can't be both retained and released", async ({ request }) => {
+    const clash = await postCarryOver(request, league.slug, { mode: "validate", teams: TEAMS, squads: SQUADS, released: [...RELEASED, { team: "Delta XI", player_name: "KKR Player 5" }], topUp: 0 });
+    expect(clash.status).toBe(200);
+    expect(clash.body.canCommit).toBe(false);
+    expect(clash.body.issues).toContainEqual(expect.objectContaining({ sheet: "Released", row: 5, message: expect.stringMatching(/KKR Player 5 is retained/) }));
+
+    const saved = await commitCarryOver(request, league.slug, { teams: TEAMS, squads: SQUADS, released: RELEASED, topUp: 0 });
+    expect(saved.counts).toMatchObject({ retained: 4, released: 3 });
+    expect(await rightsOf(league.id)).toEqual(["CSK3:Bravo XI", "MI2:Alpha XI", "RCB6:Bravo XI"]);
+    const state = await request.get(`/api/admin/${league.slug}/cricket/carry-over`).then((r) => r.json());
+    expect(state.teams.find((t: { name: string }) => t.name === "Bravo XI").released.map((p: { code: string }) => p.code).sort()).toEqual(["CSK3", "RCB6"]);
+  });
+
+  test("admin: a re-import that drops or moves a right lists it and needs confirming", async ({ request }) => {
+    const teamsNow = TEAMS.map((t) => ({ ...t, league_team: t.team }));
+    const released = [{ team: "Charlie XI", player_name: "MI Player 2" }, { team: "Bravo XI", player_name: "CSK Player 3" }];
+    const v = await postCarryOver(request, league.slug, { mode: "validate", teams: teamsNow, squads: SQUADS, released, topUp: 0 });
+    expect(v.status).toBe(200);
+    const changes = (v.body.changes as Array<{ item: string; change: string }>).map((c) => `${c.item} · ${c.change}`);
+    expect(changes).toContain("RTM right: MI Player 2 (MI) · team: Alpha XI → Charlie XI");
+    expect(changes).toContain("RTM right: RCB Player 6 (RCB) · Bravo XI · removed");
+    const unconfirmed = await postCarryOver(request, league.slug, { mode: "commit", teams: teamsNow, squads: SQUADS, released, topUp: 0, validationHash: v.body.validationHash });
+    expect(unconfirmed.status).toBe(428);
+    const confirmed = await postCarryOver(request, league.slug, { mode: "commit", teams: teamsNow, squads: SQUADS, released, topUp: 0, validationHash: v.body.validationHash, confirmChanges: true });
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
+    expect(await rightsOf(league.id)).toEqual(["CSK3:Bravo XI", "MI2:Charlie XI"]);
+  });
+
+  test("admin: a backup brings the rights back after the carry-over is removed; Remove clears them", async ({ request }) => {
+    await apiSignInSuperadmin(request);
+    const listed = await request.get(`/api/admin/${league.slug}/cricket/backups`).then((r) => r.json());
+    // The re-import's snapshot (two rights); the first import's had three.
+    const snap = listed.backups.find((b: { trigger: string; rtmRights: number }) => b.trigger === "carry-over" && b.rtmRights === 2);
+    expect(snap).toBeTruthy();
+    expect((await postCarryOver(request, league.slug, { action: "clear" })).status).toBe(200);
+    expect(await rightsOf(league.id)).toEqual([]);
+    const restored = await request.post(`/api/admin/${league.slug}/cricket/restore`, { data: { backupId: snap.id } });
+    expect(restored.status(), await restored.text()).toBe(200);
+    expect(await rightsOf(league.id)).toEqual(["CSK3:Bravo XI", "MI2:Charlie XI"]);
+    const zip = await request.get(`/api/admin/${league.slug}/cricket/backup`);
+    expect(zip.status()).toBe(200);
   });
 });
