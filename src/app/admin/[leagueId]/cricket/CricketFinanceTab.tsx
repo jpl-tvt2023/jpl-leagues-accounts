@@ -4,8 +4,11 @@ import { useEffect, useState } from "react";
 import { formatLakhs } from "@/lib/format/currency";
 import type { FinanceRow } from "@/lib/sports/cricket/admin";
 
-/** Finance: where each team's money went — players, its franchise and penalty redemptions. */
-export function CricketFinanceTab({ leagueId }: { leagueId: string }) {
+/**
+ * Finance: where each team's money went — players, its franchise and penalty redemptions. A league
+ * with no franchise auction (`franchiseEnabled` false) has no Franchise column.
+ */
+export function CricketFinanceTab({ leagueId, franchiseEnabled }: { leagueId: string; franchiseEnabled: boolean }) {
   const [data, setData] = useState<{ startingPurse: number; rows: FinanceRow[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,7 +34,9 @@ export function CricketFinanceTab({ leagueId }: { leagueId: string }) {
     <div>
       <div className="mb-6">
         <h2 className="text-2xl font-bold text-white">Finance</h2>
-        <p className="mt-1 text-sm text-gray-400">Every team started with {formatLakhs(data.startingPurse)}. Spending is players, the franchise, and penalty slots redeemed.</p>
+        <p className="mt-1 text-sm text-gray-400">
+          Every team started with {formatLakhs(data.startingPurse)}. Spending is players{franchiseEnabled ? ", the franchise," : ""} and penalty slots redeemed.
+        </p>
       </div>
       <div className="overflow-x-auto rounded-2xl border border-white/10 bg-white/5">
         <table className="w-full text-left text-sm">
@@ -39,7 +44,7 @@ export function CricketFinanceTab({ leagueId }: { leagueId: string }) {
             <tr className="border-b border-white/10">
               <th className="px-4 py-3">Team</th>
               <th className="px-4 py-3 text-right">Players</th>
-              <th className="px-4 py-3">Franchise</th>
+              {franchiseEnabled && <th className="px-4 py-3">Franchise</th>}
               <th className="px-4 py-3 text-right">Penalties</th>
               <th className="px-4 py-3 text-right">Spent</th>
               <th className="px-4 py-3 text-right">Purse left</th>
@@ -54,7 +59,7 @@ export function CricketFinanceTab({ leagueId }: { leagueId: string }) {
                   <td className="px-4 py-3 text-right text-gray-300">
                     {f.players.count} · {formatLakhs(f.players.spent)}
                   </td>
-                  <td className="px-4 py-3 text-gray-300">{f.franchise ? `${f.franchise.name} · ${formatLakhs(f.franchise.price)}` : "—"}</td>
+                  {franchiseEnabled && <td className="px-4 py-3 text-gray-300">{f.franchise ? `${f.franchise.name} · ${formatLakhs(f.franchise.price)}` : "—"}</td>}
                   <td className="px-4 py-3 text-right text-gray-300">
                     {f.penalties.incurred === 0 ? (
                       "—"
@@ -68,7 +73,7 @@ export function CricketFinanceTab({ leagueId }: { leagueId: string }) {
                   <td className="px-4 py-3 text-right text-gray-300">
                     {formatLakhs(f.spent)}
                     {!adds && (
-                      <span className="block text-xs text-amber-300" title="Players + franchise + redemptions doesn't match the team's spending — check the auction's corrections">
+                      <span className="block text-xs text-amber-300" title={`Players${franchiseEnabled ? " + franchise" : ""} + redemptions doesn't match the team's spending — check the auction's corrections`}>
                         doesn&apos;t add up
                       </span>
                     )}

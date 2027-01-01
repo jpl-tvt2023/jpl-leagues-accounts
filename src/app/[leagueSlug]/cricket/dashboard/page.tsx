@@ -9,9 +9,7 @@ import { formatIst } from "@/lib/sports/cricket/sheets/ist";
 import { ROLES } from "@/lib/sports/cricket/squad-rules";
 import { CricketShell, Card } from "../_components/CricketShell";
 import { useCricketLeague } from "../_components/useCricketLeague";
-import { indexView, pts } from "../_components/view-helpers";
-
-const SESSION_LABEL = { franchise: "Franchise auction", player: "Player auction" } as const;
+import { indexView, pts, sessionLabel, squadSizeText } from "../_components/view-helpers";
 
 export default function CricketDashboardPage() {
   const { league, viewer } = useLeague();
@@ -30,6 +28,7 @@ export default function CricketDashboardPage() {
   const next = data?.auctionSessions.find((s) => s.status === "pending");
   const fixtureById = new Map((data?.fixtures ?? []).map((f) => [f.id, f]));
   const startOf = (id: number) => fixtureById.get(id)?.startsAt ?? "";
+  const franchises = data?.config.franchiseAuctionEnabled ?? false;
   const recent = row ? [...row.fixtures].sort((a, b) => startOf(b.fixtureId).localeCompare(startOf(a.fixtureId))).slice(0, 5) : [];
 
   return (
@@ -44,19 +43,19 @@ export default function CricketDashboardPage() {
         <div className="space-y-4">
           {live && (
             <Link href={`/${league.slug}/cricket/auction`} className="block rounded-2xl border border-green-400/50 bg-green-500/15 p-4 text-green-100 hover:bg-green-500/25">
-              🔴 {SESSION_LABEL[live.type]} is {live.status === "paused" ? "paused" : "live"} — go to the auction room →
+              🔴 {sessionLabel(live.type, franchises)} is {live.status === "paused" ? "paused" : "live"} — go to the auction room →
             </Link>
           )}
           {!live && next && (
             <Card>
               <p className="text-sm text-gray-300">
-                Next: <span className="font-semibold text-white">{SESSION_LABEL[next.type]}</span>
+                Next: <span className="font-semibold text-white">{sessionLabel(next.type, franchises)}</span>
                 {next.scheduledAt ? ` · ${formatIst(new Date(next.scheduledAt))} IST` : " · not scheduled yet"}
               </p>
             </Card>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className={`grid gap-4 ${franchises ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <Card>
               <p className="text-xs text-gray-400">Rank</p>
               <p className="text-2xl font-bold text-white">
@@ -69,17 +68,13 @@ export default function CricketDashboardPage() {
               <p className="text-2xl font-bold text-white">{formatLakhs(team.purse)}</p>
               <p className="text-sm text-gray-300">spent {formatLakhs(team.spent)}</p>
             </Card>
-            <Card>
-              <p className="text-xs text-gray-400">Franchise</p>
-              <p className="text-2xl font-bold text-white">{team.franchise ? team.franchise.code : "—"}</p>
-              <p className="text-sm text-gray-300">
-                {team.franchise
-                  ? `${team.franchise.name} · +${data.config.franchiseBoostPercent}%`
-                  : data.config.franchiseAuctionEnabled
-                    ? "Bought in the franchise auction"
-                    : "No franchise auction"}
-              </p>
-            </Card>
+            {franchises && (
+              <Card>
+                <p className="text-xs text-gray-400">Franchise</p>
+                <p className="text-2xl font-bold text-white">{team.franchise ? team.franchise.code : "—"}</p>
+                <p className="text-sm text-gray-300">{team.franchise ? `${team.franchise.name} · +${data.config.franchiseBoostPercent}%` : "Bought in the franchise auction"}</p>
+              </Card>
+            )}
           </div>
 
           <Card>
@@ -90,7 +85,7 @@ export default function CricketDashboardPage() {
               </Link>
             </div>
             <p className="mt-2 text-sm text-gray-300">
-              {team.squadSize} of {data.config.squadRules.minSize}–{data.config.squadRules.maxSize - team.penaltySlots} players ·{" "}
+              {squadSizeText(team.squadSize, data.config.squadRules, team.penaltySlots).text.replace(" / ", " of ")} players ·{" "}
               {ROLES.map((r) => `${r} ${team.roleCounts[r]}`).join(" · ")}
             </p>
           </Card>

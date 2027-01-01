@@ -110,8 +110,8 @@ export default function CricketStandingsPage() {
             </table>
           </Card>
           <p className="mt-3 text-xs text-gray-500">
-            Ties are split by synergy points, then the team&apos;s best player, then purse left. Tap a team to see its players
-            {data.config.franchiseAuctionEnabled && " (★ = franchise boost)"}.
+            Ties are split by {data.config.franchiseAuctionEnabled && "synergy points, then "}the team&apos;s best player, then purse left. Tap a
+            team to see its players{data.config.franchiseAuctionEnabled && " (★ = franchise boost)"}.
           </p>
         </>
       )}

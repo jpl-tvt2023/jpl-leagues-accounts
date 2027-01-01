@@ -6,7 +6,7 @@ import type { ViewTeam } from "@/lib/sports/cricket/league";
 import type { StandingRow } from "@/lib/sports/cricket/scoring";
 import type { CricketLeaguePayload } from "./useCricketLeague";
 import { Card } from "./CricketShell";
-import { indexView, pts, ROLE_STYLE } from "./view-helpers";
+import { indexView, pts, ROLE_STYLE, squadSizeText } from "./view-helpers";
 
 /** One team's squad: franchise, money, role counts against the rules, and every player's points. */
 export function SquadCard({ data, team, row, highlight }: { data: CricketLeaguePayload; team: ViewTeam; row?: StandingRow; highlight?: boolean }) {
@@ -16,16 +16,19 @@ export function SquadCard({ data, team, row, highlight }: { data: CricketLeagueP
   const squad = data.players
     .filter((p) => p.ownerTeamId === team.id)
     .sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || (scoreById.get(b.id)?.total ?? 0) - (scoreById.get(a.id)?.total ?? 0));
-  const cap = rules.maxSize - team.penaltySlots;
+  const size = squadSizeText(team.squadSize, rules, team.penaltySlots);
+  const franchises = data.config.franchiseAuctionEnabled;
 
   return (
     <Card className={highlight ? "border-green-400/40" : ""}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold text-white">{team.name}</h2>
-          <p className="text-xs text-gray-400">
-            {team.franchise ? <>Franchise: {team.franchise.code} ({formatLakhs(team.franchise.price)}) · {team.ownName}</> : "No franchise"}
-          </p>
+          {franchises && (
+            <p className="text-xs text-gray-400">
+              {team.franchise ? <>Franchise: {team.franchise.code} ({formatLakhs(team.franchise.price)}) · {team.ownName}</> : "No franchise"}
+            </p>
+          )}
         </div>
         <div className="text-right text-sm">
           {row && <div className="font-bold text-white">{pts(row.total)} pts</div>}
@@ -35,8 +38,8 @@ export function SquadCard({ data, team, row, highlight }: { data: CricketLeagueP
         </div>
       </div>
       <div className="mt-3 flex flex-wrap gap-2 text-xs">
-        <span className={`rounded-full px-2 py-0.5 ${team.squadSize >= rules.minSize ? "bg-green-500/20 text-green-200" : "bg-white/10 text-gray-300"}`}>
-          {team.squadSize} / {rules.minSize}–{cap} players
+        <span className={`rounded-full px-2 py-0.5 ${size.complete ? "bg-green-500/20 text-green-200" : "bg-white/10 text-gray-300"}`}>
+          {size.text} players
         </span>
         {ROLES.map((r) => {
           const n = team.roleCounts[r];

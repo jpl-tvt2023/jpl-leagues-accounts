@@ -5,12 +5,12 @@ import Link from "next/link";
 import { formatLakhs } from "@/lib/format/currency";
 import { formatIst } from "@/lib/sports/cricket/sheets/ist";
 import type { AuctionSnapshot } from "@/lib/sports/cricket/auction/snapshot";
+import { sessionLabel } from "@/components/cricket/view-helpers";
 
 type AdminState = AuctionSnapshot & {
   short: Array<{ teamId: string; name: string; needed: number }>;
 };
 
-const TYPE = { franchise: "Franchise auction", player: "Player auction" } as const;
 const btn = "rounded-lg border border-white/15 px-3 py-1.5 text-sm text-gray-200 hover:bg-white/10 disabled:opacity-40";
 const primary = "rounded-lg bg-green-500 px-3 py-1.5 text-sm font-semibold text-slate-900 hover:bg-green-400 disabled:opacity-40";
 
@@ -86,6 +86,7 @@ export function CricketAuctionAdmin({
   const hasFranchise = state.sessions.some((s) => s.type === "franchise");
   const hasPlayer = state.sessions.some((s) => s.type === "player");
   const started = state.sessions.some((s) => s.status !== "pending");
+  const label = (type: "franchise" | "player") => sessionLabel(type, franchiseEnabled);
 
   return (
     <div className="space-y-4">
@@ -109,13 +110,13 @@ export function CricketAuctionAdmin({
             <li key={s.id} className="rounded-xl border border-white/10 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm text-white">
-                  <span className="font-semibold">{TYPE[s.type]}</span> · {s.status}
+                  <span className="font-semibold">{label(s.type)}</span> · {s.status}
                   {s.scheduledAt && <span className="text-gray-400"> · {formatIst(new Date(s.scheduledAt))} IST</span>}
                 </span>
                 <span className="flex flex-wrap gap-2">
                   {s.status === "pending" && (
                     <>
-                      <button type="button" disabled={busy} className={primary} onClick={() => act({ action: "start", sessionId: s.id }, `Start the ${TYPE[s.type].toLowerCase()} now?`)}>
+                      <button type="button" disabled={busy} className={primary} onClick={() => act({ action: "start", sessionId: s.id }, `Start the ${label(s.type).toLowerCase()} now?`)}>
                         Start
                       </button>
                       <button type="button" disabled={busy || !scheduleAt} className={btn} onClick={() => act({ action: "schedule", sessionId: s.id, scheduledAt: new Date(scheduleAt).toISOString() })}>
@@ -137,7 +138,7 @@ export function CricketAuctionAdmin({
                     </button>
                   )}
                   {(s.status === "active" || s.status === "paused") && (
-                    <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "complete", sessionId: s.id }, `Finish the ${TYPE[s.type].toLowerCase()}?`)}>
+                    <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "complete", sessionId: s.id }, `Finish the ${label(s.type).toLowerCase()}?`)}>
                       Complete
                     </button>
                   )}
@@ -163,7 +164,7 @@ export function CricketAuctionAdmin({
           )}
           {!hasPlayer && (
             <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "create", type: "player", scheduledAt: scheduleAt ? new Date(scheduleAt).toISOString() : null })}>
-              + Player auction
+              + {label("player")}
             </button>
           )}
         </div>
@@ -174,7 +175,7 @@ export function CricketAuctionAdmin({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-semibold text-white">
-                Live: {TYPE[cur.type]} · {cur.status}
+                Live: {label(cur.type)} · {cur.status}
               </h2>
               <p className="mt-1 text-sm text-gray-300">
                 {cur.lot
@@ -198,7 +199,9 @@ export function CricketAuctionAdmin({
 
       <section className="rounded-2xl border border-red-500/20 bg-red-500/5 p-5">
         <h2 className="font-semibold text-white">Start over</h2>
-        <p className="mt-1 text-xs text-gray-400">Deletes every session, sale, franchise and penalty and restores every purse. Wishlists stay.</p>
+        <p className="mt-1 text-xs text-gray-400">
+          Deletes every session, sale{franchiseEnabled ? ", franchise" : ""} and penalty and restores every purse. Wishlists stay.
+        </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
@@ -212,7 +215,7 @@ export function CricketAuctionAdmin({
             Reset auction
           </button>
           {isSuperadmin && !started && (
-            <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "simulate" }, "Simulate both auctions instantly (rehearsals and testing)?")}>
+            <button type="button" disabled={busy} className={btn} onClick={() => act({ action: "simulate" }, franchiseEnabled ? "Simulate both auctions instantly (rehearsals and testing)?" : "Simulate the auction instantly (rehearsals and testing)?")}>
               Simulate auction
             </button>
           )}

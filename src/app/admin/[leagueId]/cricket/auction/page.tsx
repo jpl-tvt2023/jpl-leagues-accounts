@@ -25,11 +25,11 @@ import { formatLakhs } from "@/lib/format/currency";
 import { buildCricketFeed } from "@/lib/sports/cricket/auction/feed-view";
 import { cricketFinalResults } from "@/lib/sports/cricket/auction/results-view";
 import { CRICKET_AUCTION_FORMAT } from "@/lib/sports/registry";
+import { sessionLabel } from "@/components/cricket/view-helpers";
 import { SalesCorrections } from "./SalesCorrections";
 import { TurnCorrections, type TurnEvent } from "./TurnCorrections";
 
 const CRICKET_BG = getFormatPalette(CRICKET_AUCTION_FORMAT, null).pageBg;
-const TYPE_LABEL = { franchise: "Franchise auction", player: "Player auction" } as const;
 const secondsUntil = (iso: string | null, at: number) => (iso ? Math.max(0, Math.ceil((new Date(iso).getTime() - at) / 1000)) : 0);
 const ctl = "rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-gray-200 hover:bg-white/10 disabled:opacity-40";
 const ctlPrimary = "rounded-lg bg-green-500 px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-green-400 disabled:opacity-40";
@@ -205,7 +205,7 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
   const feed = buildCricketFeed(feedPayload, lot, { nameOf, ownNameOf, money: formatLakhs });
   const playerFinal = state.sessions.some((s) => s.type === "player" && s.status === "completed");
   const soldOnly = (f: typeof feedPayload) => (f?.lots ?? []).filter((l) => l.status === "sold");
-  const label = TYPE_LABEL[cur.type];
+  const label = sessionLabel(cur.type, state.franchiseEnabled);
 
   const controls = (
     <div className="flex flex-wrap gap-2">
@@ -305,7 +305,7 @@ function HostRoom({ leagueId, extras, reloadExtras }: { leagueId: string; extras
         <SalesCorrections
           groups={[
             { title: label, lots: soldOnly(feedPayload) },
-            ...(otherSession ? [{ title: TYPE_LABEL.franchise, lots: soldOnly(otherFeed) }] : []),
+            ...(otherSession ? [{ title: sessionLabel("franchise", true), lots: soldOnly(otherFeed) }] : []),
           ]}
           teams={state.teams.map((t) => ({ id: t.id, name: t.displayName }))}
           nameOf={nameOf}

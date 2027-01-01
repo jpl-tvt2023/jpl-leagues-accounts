@@ -45,6 +45,8 @@ export interface SnapshotLot {
 export interface AuctionSnapshot {
   serverTime: string;
   leagueId: string;
+  /** False in a league with no franchise auction (every Simple league): `franchises` is then empty. */
+  franchiseEnabled: boolean;
   sessions: Array<{ id: string; type: "franchise" | "player"; status: "pending" | "active" | "paused" | "completed"; scheduledAt: string | null; startedAt: string | null; completedAt: string | null }>;
   current: null | {
     sessionId: string;
@@ -119,9 +121,11 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
   const sales = await recentSales(lid, 20);
   const [history, lastOutcome] = await Promise.all([lot ? lotHistory(lot.id) : Promise.resolve([]), current?.intermissionUntil ? pauseOutcome(current.id, sales) : Promise.resolve(null)]);
 
+  const franchiseEnabled = data.info.config.franchiseAuctionEnabled;
   return {
     serverTime: new Date().toISOString(),
     leagueId: lid,
+    franchiseEnabled,
     sessions: sessions.map((s) => ({
       id: s.id,
       type: s.type,
@@ -190,7 +194,7 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
         };
       })
       .sort((a, b) => ring.indexOf(a.id) - ring.indexOf(b.id) || a.name.localeCompare(b.name)),
-    franchises: [...data.pool.realTeams.values()]
+    franchises: [...(franchiseEnabled ? data.pool.realTeams.values() : [])]
       .map((t) => ({ id: t.id, code: t.code, name: t.name, basePrice: t.basePrice, openingPrice: franchiseOpening(data, t.id), ownerTeamId: data.franchiseOwner.get(t.id) ?? null }))
       .sort((a, b) => a.code.localeCompare(b.code)),
     sales: sales.map((s) => ({ lotId: s.lotId, kind: s.kind, name: s.name, teamId: s.teamId, price: s.price, at: s.at.toISOString() })),

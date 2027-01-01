@@ -16,6 +16,7 @@ import {
   playersStillNeeded,
   roundUpToLadder,
   squadStateOf,
+  squadTarget,
 } from "../../src/lib/sports/cricket/auction/rules";
 import { DEFAULT_SQUAD_RULES, SIMPLE_SQUAD_RULES, isSizeOnly, parseSquadRules, squadRulesErrors, type SquadRules } from "../../src/lib/sports/cricket/squad-rules";
 import { validateCricketSettings, defaultCricketSettings, franchisesAllowed, carryOverAllowed } from "../../src/lib/sports/cricket/league-settings";
@@ -152,4 +153,24 @@ test("squad rules: size-only means one exact size and no other limits", () => {
   assert.deepEqual(squadRulesErrors(SIMPLE_SQUAD_RULES), []);
   // Stored Simple rules round-trip: explicit zeros are kept, not refilled from the Classic defaults.
   assert.deepEqual(parseSquadRules(JSON.stringify(SIMPLE_SQUAD_RULES)), SIMPLE_SQUAD_RULES);
+});
+
+test("a penalty slot lowers the squad target when it pushes the cap below the minimum", () => {
+  const exact: SquadRules = { ...SIMPLE_SQUAD_RULES, minSize: 4, maxSize: 4 };
+  const three = squadStateOf([
+    { role: "BAT", teamId: 1, overseas: false },
+    { role: "BOWL", teamId: 1, overseas: false },
+    { role: "AR", teamId: 2, overseas: false },
+  ]);
+  assert.equal(squadTarget(exact, 0), 4);
+  assert.equal(squadTarget(exact, 1), 3);
+  assert.equal(playersStillNeeded(three, exact), 1);
+  assert.equal(playersStillNeeded(three, exact, 1), 0); // complete one short with one penalty
+  // With a range, a penalty only trims the top: 15–18 with one penalty still needs 15.
+  assert.equal(squadTarget(DEFAULT_SQUAD_RULES, 1), 15);
+  assert.equal(squadTarget(DEFAULT_SQUAD_RULES, 4), 14);
+  // The reserve rule follows the target: a team that is already complete may spend its whole purse.
+  assert.equal(maxAffordableBid({ purse: 300, squad: three, rules: exact, penaltySlots: 1, cheapestBasePrice: 20, addsPlayer: true }), 300);
+  assert.equal(maxAffordableBid({ purse: 300, squad: squadStateOf([]), rules: exact, penaltySlots: 0, cheapestBasePrice: 20, addsPlayer: true }), 240);
+  assert.equal(maxAffordableBid({ purse: 300, squad: squadStateOf([]), rules: exact, penaltySlots: 1, cheapestBasePrice: 20, addsPlayer: true }), 260);
 });

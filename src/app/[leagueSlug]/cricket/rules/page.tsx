@@ -65,14 +65,15 @@ export default function CricketRulesPage() {
             </Section>
           )}
 
-          <Section n={c.franchiseAuctionEnabled ? "D" : "C"} title="Player auction">
+          <Section n={c.franchiseAuctionEnabled ? "D" : "C"} title={c.franchiseAuctionEnabled ? "Player auction" : "The auction"}>
             <p>
               Managers take turns to nominate a player, who opens at their base price with the nominator as first bidder. Each bid
               resets a short timer; when it runs out, the highest bidder buys the player.
             </p>
             <p>
               If your nomination timer runs out, the first affordable player on your wishlist is nominated for you. If there
-              isn&apos;t one, you get a penalty slot — one fewer player your squad can hold — which you can clear straight away for{" "}
+              isn&apos;t one, you get a penalty slot — one fewer player your squad can hold, and complete one short if that takes it
+              below the minimum — which you can clear straight away for{" "}
               <strong className="text-white">{formatLakhs(c.penaltyRedeemPrice)}</strong>.
             </p>
           </Section>
@@ -82,12 +83,17 @@ export default function CricketRulesPage() {
               Squads have <strong className="text-white">{r.minSize === r.maxSize ? r.minSize : `${r.minSize} to ${r.maxSize}`}</strong> players:
             </p>
             <ul className="list-inside list-disc">
-              {ROLES.map((role) => (
-                <li key={role}>
-                  {ROLE_LABELS[role]}s: at least {r.roleMin[role]}
-                  {r.roleMax[role] !== null && `, at most ${r.roleMax[role]}`}
-                </li>
-              ))}
+              {ROLES.every((role) => r.roleMin[role] === 0 && r.roleMax[role] === null) ? (
+                <li>Any mix of batters, bowlers, all-rounders and wicketkeepers</li>
+              ) : (
+                ROLES.filter((role) => r.roleMin[role] > 0 || r.roleMax[role] !== null).map((role) => (
+                  <li key={role}>
+                    {ROLE_LABELS[role]}s: {r.roleMin[role] > 0 && `at least ${r.roleMin[role]}`}
+                    {r.roleMin[role] > 0 && r.roleMax[role] !== null && ", "}
+                    {r.roleMax[role] !== null && `at most ${r.roleMax[role]}`}
+                  </li>
+                ))
+              )}
               {r.maxPerRealTeam !== null && <li>At most {r.maxPerRealTeam} players from one team</li>}
               {r.maxOverseas !== null && <li>At most {r.maxOverseas} overseas players</li>}
             </ul>

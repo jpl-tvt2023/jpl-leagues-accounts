@@ -28,3 +28,27 @@ export const ROLE_STYLE: Record<string, string> = {
   AR: "bg-violet-500/20 text-violet-200",
   BOWL: "bg-rose-500/20 text-rose-200",
 };
+
+/**
+ * What an auction session is called. A league with no franchise auction (every Simple league) has
+ * just the one, so it is simply "Auction"; a Classic league names both.
+ */
+export function sessionLabel(type: "franchise" | "player", franchiseEnabled: boolean): string {
+  if (type === "franchise") return "Franchise auction";
+  return franchiseEnabled ? "Player auction" : "Auction";
+}
+
+/**
+ * A squad's size against its rules, e.g. "4 / 4" (an exact size) or "12 / 15–18", with penalty
+ * slots taken off the top. `complete` follows the auction's own squad target.
+ */
+export function squadSizeText(
+  squadSize: number,
+  rules: { minSize: number; maxSize: number },
+  penaltySlots: number,
+): { text: string; complete: boolean } {
+  const cap = Math.max(0, rules.maxSize - penaltySlots);
+  const target = Math.min(rules.minSize, cap);
+  const range = target === cap ? `${cap}` : `${target}–${cap}`;
+  return { text: `${squadSize} / ${range}`, complete: squadSize >= target };
+}

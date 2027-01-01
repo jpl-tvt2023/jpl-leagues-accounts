@@ -234,5 +234,23 @@ test.describe.serial("cricket: simple league", () => {
     }
     await page.goto(`/${league.slug}/cricket/rules`);
     await expect(page.getByText(/Simple Cricket Auction ·/)).toBeVisible();
+    await expect(page.getByText("Any mix of batters, bowlers, all-rounders and wicketkeepers")).toBeVisible();
+  });
+
+  test("user: no page of a Simple league talks about franchises or synergy", async ({ page }) => {
+    await uiSignInTeam(page, league.slug, 1);
+    for (const p of ["dashboard", "squad", "squads", "standings", "rules", "help", "auction"]) {
+      await page.goto(`/${league.slug}/cricket/${p}`);
+      await expect(page.getByText(/^Loading\b/), p).toHaveCount(0, { timeout: 30_000 });
+      await expect(page.locator("main h1").first(), p).toBeVisible();
+      await expect(page.locator("main"), p).not.toContainText(/franchise|synergy/i);
+    }
+    await uiSignInSuperadmin(page);
+    for (const tab of ["Manager Management", "Backup", "Auction", "Finance", "Settings"]) {
+      await page.goto(`/admin/${league.slug}/cricket`);
+      await page.getByRole("button", { name: tab, exact: true }).click();
+      await expect(page.getByText(/^Loading/)).toHaveCount(0, { timeout: 30_000 });
+      await expect(page.locator("body"), tab).not.toContainText(/franchise|synergy/i);
+    }
   });
 });

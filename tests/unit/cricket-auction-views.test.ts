@@ -10,6 +10,7 @@ import { buildCricketFeed } from "../../src/lib/sports/cricket/auction/feed-view
 import { cricketFinalResults } from "../../src/lib/sports/cricket/auction/results-view";
 import type { SessionFeed } from "../../src/lib/sports/cricket/auction/feed";
 import type { SnapshotLot } from "../../src/lib/sports/cricket/auction/snapshot";
+import { sessionLabel, squadSizeText } from "../../src/components/cricket/view-helpers";
 
 const names: Record<string, string> = { a: "Afshaan", b: "Rahul" };
 const words = { nameOf: (id: string | null | undefined) => (id ? (names[id] ?? "?") : "—"), money: (l: number) => `₹${l} L` };
@@ -88,4 +89,13 @@ test("final results: players per team with prices and purse left; or the franchi
     ["Afshaan", "No franchise", []],
     ["Rahul", "Franchise", [["Royal Challengers", 900]]],
   ]);
+});
+
+test("labels: a league without franchises has just 'the auction'; squad sizes show the target", () => {
+  assert.equal(sessionLabel("player", false), "Auction");
+  assert.equal(sessionLabel("player", true), "Player auction");
+  assert.equal(sessionLabel("franchise", true), "Franchise auction");
+  assert.deepEqual(squadSizeText(3, { minSize: 4, maxSize: 4 }, 0), { text: "3 / 4", complete: false });
+  assert.deepEqual(squadSizeText(3, { minSize: 4, maxSize: 4 }, 1), { text: "3 / 3", complete: true });
+  assert.deepEqual(squadSizeText(12, { minSize: 15, maxSize: 18 }, 1), { text: "12 / 15–17", complete: false });
 });

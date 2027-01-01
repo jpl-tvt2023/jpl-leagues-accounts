@@ -146,7 +146,7 @@ export async function shortSquads(leagueId: string): Promise<Array<{ teamId: str
   const data = await loadAuctionData(leagueId);
   if (!data) return [];
   return [...data.teams.values()]
-    .map((t) => ({ teamId: t.id, name: t.name, needed: playersStillNeeded(t.squad, data.info.config.squadRules) }))
+    .map((t) => ({ teamId: t.id, name: t.name, needed: playersStillNeeded(t.squad, data.info.config.squadRules, t.penaltySlots) }))
     .filter((t) => t.needed > 0);
 }
 
@@ -418,7 +418,8 @@ export async function redeemPenalty(leagueId: string, teamId: string): Promise<A
   const sessions = await leagueSessions(data.info.league.id);
   if (sessions.some((s) => s.type === "player" && s.status === "completed")) return fail(409, "The player auction is over");
   const price = data.info.config.penaltyRedeemPrice;
-  const reserve = playersStillNeeded(team.squad, data.info.config.squadRules) * cheapestUnsoldBase(data);
+  // Redeeming gives the slot back, so the reserve is for the squad target after it.
+  const reserve = playersStillNeeded(team.squad, data.info.config.squadRules, team.penaltySlots - 1) * cheapestUnsoldBase(data);
   if (team.purse - price < reserve) return fail(400, "You can't afford that and still complete your squad");
   const [penalty] = await db
     .select({ id: cricketTeamPenalties.id })
@@ -532,7 +533,7 @@ export async function simulateAuction(leagueId: string): Promise<ActionResult<{ 
     for (const teamId of teamIds) {
       const data = (await loadAuctionData(lid))!;
       const team = data.teams.get(teamId)!;
-      if (playersStillNeeded(team.squad, data.info.config.squadRules) === 0) continue;
+      if (playersStillNeeded(team.squad, data.info.config.squadRules, team.penaltySlots) === 0) continue;
       const options = [...data.pool.players.values()].filter((p) => !data.playerOwner.has(p.id) && checkPlayerPurchase(data, teamId, p.id, p.basePrice).ok);
       if (!options.length) continue;
       const pick = options[Math.floor(Math.random() * options.length)];

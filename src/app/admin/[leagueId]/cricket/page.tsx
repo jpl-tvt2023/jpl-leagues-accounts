@@ -193,12 +193,18 @@ function CricketAdminConsole() {
               </div>
             )}
 
-            {tab === "managers" && <CricketManagersTab key={version} leagueId={leagueId} onMessage={onMessage} />}
+            {tab === "managers" && <CricketManagersTab key={version} leagueId={leagueId} franchiseEnabled={config.settings.franchiseAuctionEnabled} onMessage={onMessage} />}
 
             {tab === "members" && <MembersTab leagueId={leagueId} />}
 
             {tab === "backup" && (
-              <CricketBackupTab leagueId={leagueId} leagueSlug={config.league.slug} onMessage={onMessage} onRestored={() => setVersion((v) => v + 1)} />
+              <CricketBackupTab
+                leagueId={leagueId}
+                leagueSlug={config.league.slug}
+                franchiseEnabled={config.settings.franchiseAuctionEnabled}
+                onMessage={onMessage}
+                onRestored={() => setVersion((v) => v + 1)}
+              />
             )}
 
             {tab === "scoring" && (
@@ -248,7 +254,7 @@ function CricketAdminConsole() {
               />
             )}
 
-            {tab === "finance" && <CricketFinanceTab key={version} leagueId={leagueId} />}
+            {tab === "finance" && <CricketFinanceTab key={version} leagueId={leagueId} franchiseEnabled={config.settings.franchiseAuctionEnabled} />}
 
             {tab === "settings" && (
               <div className="space-y-4">

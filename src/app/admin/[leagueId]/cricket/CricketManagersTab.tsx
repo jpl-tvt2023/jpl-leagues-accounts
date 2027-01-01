@@ -10,7 +10,16 @@ const INPUT = "rounded-lg border border-white/10 bg-black/30 px-3 py-1.5 text-sm
  * Manager Management: every team, who manages it, its money, squad and franchise, and renaming.
  * Teams are made with the league; people join them through the invite link (Members tab).
  */
-export function CricketManagersTab({ leagueId, onMessage }: { leagueId: string; onMessage: (m: { type: "success" | "error"; text: string }) => void }) {
+export function CricketManagersTab({
+  leagueId,
+  franchiseEnabled,
+  onMessage,
+}: {
+  leagueId: string;
+  /** False for a league with no franchise auction (every Simple league): no Franchise column. */
+  franchiseEnabled: boolean;
+  onMessage: (m: { type: "success" | "error"; text: string }) => void;
+}) {
   const [rows, setRows] = useState<ManagerTeamRow[] | null>(null);
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -70,7 +79,7 @@ export function CricketManagersTab({ leagueId, onMessage }: { leagueId: string; 
             <tr className="border-b border-white/10">
               <th className="px-4 py-3">Team</th>
               <th className="px-4 py-3">Managers</th>
-              <th className="px-4 py-3">Franchise</th>
+              {franchiseEnabled && <th className="px-4 py-3">Franchise</th>}
               <th className="px-4 py-3 text-right">Squad</th>
               <th className="px-4 py-3 text-right">Spent</th>
               <th className="px-4 py-3 text-right">Purse left</th>
@@ -119,7 +128,7 @@ export function CricketManagersTab({ leagueId, onMessage }: { leagueId: string; 
                     ))
                   )}
                 </td>
-                <td className="px-4 py-3 text-gray-300">{t.franchise ? `${t.franchise.code} — ${t.franchise.name}` : "—"}</td>
+                {franchiseEnabled && <td className="px-4 py-3 text-gray-300">{t.franchise ? `${t.franchise.code} — ${t.franchise.name}` : "—"}</td>}
                 <td className="px-4 py-3 text-right text-gray-300">
                   {t.squadSize}
                   {t.penaltySlots > 0 && <span className="block text-xs text-amber-300">{t.penaltySlots} penalty</span>}

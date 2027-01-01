@@ -172,6 +172,7 @@ export function maxBidFor(data: AuctionData, teamId: string, kind: "player" | "f
     purse: team.purse,
     squad: team.squad,
     rules: data.info.config.squadRules,
+    penaltySlots: team.penaltySlots,
     cheapestBasePrice: cheapestUnsoldBase(data, playerId),
     addsPlayer: kind === "player",
   });

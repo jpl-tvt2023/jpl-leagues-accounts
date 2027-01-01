@@ -109,8 +109,8 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
 - **Order.** Franchise session (if enabled) → player session. One of each; no mini-auctions. The admin
   creates, schedules, starts, pauses/resumes and completes them (league admins and the superadmin).
 - **Bid ladder.** +5 L under ₹1 Cr, +10 L to ₹2 Cr, +20 L to ₹5 Cr, +25 L above.
-- **Reserve rule.** A team may never bid more than its purse less (players still needed for the
-  minimum squad × cheapest unsold base price).
+- **Reserve rule.** A team may never bid more than its purse less (players still needed for its
+  squad target × cheapest unsold base price).
 - **Franchise auction.** One per team, from the same purse. A franchise opens at
   `max(base price, average sold so far rounded onto the ladder)` — the "rising floor", so the last
   franchises aren't a bargain. On a missed turn a random unsold franchise the team can afford is
@@ -118,7 +118,12 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
 - **Player auction.** A lot opens at the player's base price with the nominator as first bidder. On a
   missed turn the first affordable, allowed wishlist player is nominated; otherwise the team gets a
   penalty slot (one fewer squad slot), which it can redeem for the league's price until the player
-  auction ends.
+  auction ends. A penalty slot **lowers the squad target** when it pushes the cap below the minimum
+  (`squadTarget` in `rules.ts`): an "exactly 15" squad with one open penalty is complete at 14, so
+  the reserve rule and the short-squad check on completing both use the smaller number.
+- **No franchises.** In a league without a franchise auction (every Simple league) the session is
+  just "Auction" (`sessionLabel`), the snapshot's `franchises` list is empty, and the pages, the
+  console tabs and the help page leave franchises and synergy out.
 - **Concurrency.** Every connected room's SSE stream (`/api/cricket/auction/stream`) runs `tick` every
   2s, as do state reads. Like the FPL engine, every turn move is a compare-and-swap on the state the
   caller saw, and "lot sold + purchase + purse + pause" and "claim window + open lot" each commit in one

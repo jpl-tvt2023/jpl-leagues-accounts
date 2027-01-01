@@ -27,8 +27,8 @@ import { buildCricketFeed } from "@/lib/sports/cricket/auction/feed-view";
 import { cricketFinalResults } from "@/lib/sports/cricket/auction/results-view";
 import type { LeagueView } from "@/lib/sports/cricket/league";
 import { CricketShell, Card } from "../_components/CricketShell";
+import { sessionLabel } from "@/components/cricket/view-helpers";
 
-const TYPE_LABEL = { franchise: "Franchise auction", player: "Player auction" } as const;
 
 const secondsUntil = (iso: string | null, at: number) => (iso ? Math.max(0, Math.ceil((new Date(iso).getTime() - at) / 1000)) : 0);
 
@@ -154,7 +154,7 @@ export default function CricketAuctionRoomPage() {
           <RoomHeader
             theme={theme}
             status={cur.status}
-            title={TYPE_LABEL[cur.type]}
+            title={sessionLabel(cur.type, state.franchiseEnabled)}
             titleAs="h1"
             subtitle={cur.soldCount > 0 ? `${cur.soldCount} sold` : undefined}
             live={running ? connected : null}
@@ -172,7 +172,7 @@ export default function CricketAuctionRoomPage() {
           {cur.status === "pending" && (
             <>
               <div className="mb-4 rounded-2xl border border-green-500/30 bg-gradient-to-br from-green-500/10 to-slate-900/40 p-6 text-center backdrop-blur">
-                <div className="mb-2 text-[11px] uppercase tracking-widest text-green-300">{TYPE_LABEL[cur.type]} scheduled</div>
+                <div className="mb-2 text-[11px] uppercase tracking-widest text-green-300">{sessionLabel(cur.type, state.franchiseEnabled)} scheduled</div>
                 {cur.scheduledAt ? (
                   <>
                     <ScheduledCountdown scheduledAt={cur.scheduledAt} now={now} />
