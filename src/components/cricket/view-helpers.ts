@@ -39,6 +39,15 @@ export function sessionLabel(type: "franchise" | "player", franchiseEnabled: boo
 }
 
 /**
+ * The room's order table title before the start: whether the admin set the order or Start draws
+ * it. Undefined once the session is running or over (the table's own title).
+ */
+export function orderTableTitle(cur: { status: string; orderPlanned: boolean } | null): string | undefined {
+  if (!cur || cur.status !== "pending") return undefined;
+  return cur.orderPlanned ? "Nomination order (set by the admin)" : "Order drawn at the start";
+}
+
+/**
  * A squad's size against its rules, e.g. "4 / 4" (an exact size) or "12 / 15–18", with penalty
  * slots taken off the top. `complete` follows the auction's own squad target.
  */

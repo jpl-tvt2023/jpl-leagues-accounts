@@ -1,8 +1,8 @@
 /**
  * Carry-over: a Simple league moved in mid-cycle brings its teams, purses left and retained players
  * (a Teams + Squads workbook), keeps teams for their managers' emails, and then runs one ordinary
- * auction over everyone nobody kept. Through the real admin API, the invite join, and once through
- * the console tab in the browser.
+ * auction, in the order the admin set, over everyone nobody kept. Through the real admin API, the
+ * invite join, and once through the console tabs in the browser.
  *
  * Run with: npm run test:e2e -- tests/league-types/cricket-carry-over.spec.ts
  */
@@ -222,9 +222,14 @@ test.describe.serial("cricket: carry-over", () => {
     };
     const created = await admin({ action: "create", type: "player", bidTimerSeconds: 5, nominationTimeoutSeconds: 60 });
     expect(created.status, JSON.stringify(created.body)).toBe(200);
+    // The admin sets the order the teams nominate in; Start uses it.
+    const order = (await teamsOf(league.id)).map((t) => t.id).reverse();
+    expect((await admin({ action: "set-order", sessionId: created.body.sessionId, teamIds: order })).status).toBe(200);
     expect((await admin({ action: "start", sessionId: created.body.sessionId })).status).toBe(200);
     // The first nomination window opens on the next read of the room.
-    await waitForCricketAuction(request, league.slug, (x) => !!x.current?.nominationDeadline);
+    const live = await waitForCricketAuction(request, league.slug, (x) => !!x.current?.nominationDeadline);
+    expect(live.current!.ring).toEqual(order);
+    expect(live.current!.nominatorTeamId).toBe(order[0]);
 
     const codes = await testDb()
       .select({ id: cricketPlayers.id, code: cricketPlayers.code })
@@ -293,5 +298,21 @@ test.describe.serial("cricket: carry-over", () => {
     await expect(page.getByText("Brought in 4 teams and 1 retained players.")).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(/top-up ₹50 L/)).toBeVisible();
     expect(await pursesOf(fresh.id)).toEqual({ [`Alpha XI ${run}`]: [350, 300], [`Bravo XI ${run}`]: [300, 250], [`Charlie XI ${run}`]: [450, 400], [`Delta XI ${run}`]: [150, 100] });
+
+    // Then the year-3 auction: the admin sets its nomination order on the Auction tab.
+    await page.getByRole("button", { name: "Auction", exact: true }).click();
+    await page.getByRole("button", { name: "+ Auction", exact: true }).click();
+    await expect(page.getByText("Nomination order: drawn at random when you press Start.")).toBeVisible();
+    await page.getByRole("button", { name: "Set the order" }).click();
+    await expect(page.getByRole("list", { name: "Nomination order" }).getByRole("listitem")).toHaveText([/Alpha XI/, /Bravo XI/, /Charlie XI/, /Delta XI/]);
+    await page.getByRole("button", { name: `Move Delta XI ${run} up` }).click();
+    await page.getByRole("button", { name: "Save order" }).click();
+    await expect(page.getByText(`Nomination order: 1. Alpha XI ${run} · 2. Bravo XI ${run} · 3. Delta XI ${run} · 4. Charlie XI ${run}`)).toBeVisible();
+    const [alpha, bravo, charlie, delta] = (await teamsOf(fresh.id)).map((t) => t.id);
+    const snap = await request.get(`/api/admin/${fresh.slug}/cricket/auction`).then((r) => r.json());
+    expect(snap.sessions[0]).toMatchObject({ status: "pending", orderPlanned: true, ring: [alpha, bravo, delta, charlie] });
+    // The host room shows that order before the start.
+    await page.goto(`/admin/${fresh.slug}/cricket/auction`);
+    await expect(page.getByRole("heading", { name: "Nomination order (set by the admin)" })).toBeVisible({ timeout: 30_000 });
   });
 });

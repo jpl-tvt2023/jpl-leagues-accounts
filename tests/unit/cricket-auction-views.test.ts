@@ -10,7 +10,7 @@ import { buildCricketFeed } from "../../src/lib/sports/cricket/auction/feed-view
 import { cricketFinalResults } from "../../src/lib/sports/cricket/auction/results-view";
 import type { SessionFeed } from "../../src/lib/sports/cricket/auction/feed";
 import type { SnapshotLot } from "../../src/lib/sports/cricket/auction/snapshot";
-import { sessionLabel, squadSizeText } from "../../src/components/cricket/view-helpers";
+import { orderTableTitle, sessionLabel, squadSizeText } from "../../src/components/cricket/view-helpers";
 
 const names: Record<string, string> = { a: "Afshaan", b: "Rahul" };
 const words = { nameOf: (id: string | null | undefined) => (id ? (names[id] ?? "?") : "—"), money: (l: number) => `₹${l} L` };
@@ -114,4 +114,12 @@ test("labels: a league without franchises has just 'the auction'; squad sizes sh
   assert.deepEqual(squadSizeText(3, { minSize: 4, maxSize: 4 }, 0), { text: "3 / 4", complete: false });
   assert.deepEqual(squadSizeText(3, { minSize: 4, maxSize: 4 }, 1), { text: "3 / 3", complete: true });
   assert.deepEqual(squadSizeText(12, { minSize: 15, maxSize: 18 }, 1), { text: "12 / 15–17", complete: false });
+});
+
+test("labels: before the start the order table says who set the order; after it, its own title", () => {
+  assert.equal(orderTableTitle({ status: "pending", orderPlanned: true }), "Nomination order (set by the admin)");
+  assert.equal(orderTableTitle({ status: "pending", orderPlanned: false }), "Order drawn at the start");
+  assert.equal(orderTableTitle({ status: "active", orderPlanned: false }), undefined);
+  assert.equal(orderTableTitle({ status: "completed", orderPlanned: false }), undefined);
+  assert.equal(orderTableTitle(null), undefined);
 });

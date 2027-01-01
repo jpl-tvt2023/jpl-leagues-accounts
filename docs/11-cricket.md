@@ -108,6 +108,16 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
 
 - **Order.** Franchise session (if enabled) → player session. One of each; no mini-auctions. The admin
   creates, schedules, starts, pauses/resumes and completes them (league admins and the superadmin).
+  Nothing starts by itself: at the scheduled time the host presses Start.
+- **Nomination order.** Until a session starts, the admin can set the order its teams nominate in
+  (the Auction tab; `set-order` with every team once, or `null` to go back to random). It is kept in
+  the session's `ring_order` and used at the start if it still names every team exactly once
+  (`orderForStart` in `turns.ts`); otherwise Start draws the order at random, as before. Start is a
+  compare-and-swap on the order it read, so an order saved at the same moment asks for Start again.
+  The start's turn event records `planned: true | false`. Before the start the snapshot shows the
+  planned order (or `[]`) with `orderPlanned`, nobody is the nominator, no make-up turn can be
+  granted, and both rooms title the order table "Nomination order (set by the admin)" or "Order
+  drawn at the start".
 - **Bid ladder.** +5 L under ₹1 Cr, +10 L to ₹2 Cr, +20 L to ₹5 Cr, +25 L above.
 - **Reserve rule.** A team may never bid more than its purse less (players still needed for its
   squad target × cheapest unsold base price).
@@ -149,7 +159,7 @@ Laid out like the FPL auction console, with its sections in its order (`admin/[l
 | Backup | Download a backup, take one now, restore from a file or a saved snapshot | `CricketBackupTab`, `backup.ts`, `api/admin/[slug]/cricket/{backup,backups,backups/[id],restore}` |
 | Scoring | Tournament data status (fixtures, playoffs, scored), link to the data, standings | — |
 | Carry-over | **Simple leagues only.** Bring in teams, purses left and retained players from a league already running; top-up; reserved teams (see below) | `CricketCarryOverTab`, `GET/POST api/admin/[slug]/cricket/carry-over`, `carry-over.ts` |
-| Auction | Sessions, the live lot, corrections | `CricketAuctionAdmin` |
+| Auction | Sessions, the nomination order (before the start), the live lot, corrections | `CricketAuctionAdmin` |
 | Finance | Per team: opening purse, retained players (not charged), players bought, franchise, penalty redemptions, spent, purse left — flagged if they don't add up to the opening purse | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
 | Settings | League settings, Mark complete / Reopen (a carried league shows a note in place of the purse) | `CricketSettingsForm` |
 | Feedback | League feedback (shared with FPL) | `../FeedbackTab` |

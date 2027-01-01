@@ -10,6 +10,7 @@ import { db, cricketAuctionSessions, cricketAuctionLots, cricketAuctionBidLogs, 
 import { nextMinBid, squadCap } from "./rules";
 import { checkFranchisePurchase, checkPlayerPurchase, franchiseOpening, loadAuctionData, maxBidFor } from "./data";
 import { getOpenLot, parseIdList } from "./engine";
+import { orderForStart } from "./turns";
 import { recentSales } from "./actions";
 import { pickPauseOutcome, TURN_OUTCOME_EVENTS, type PauseOutcome } from "./outcome";
 
@@ -47,13 +48,28 @@ export interface AuctionSnapshot {
   leagueId: string;
   /** False in a league with no franchise auction (every Simple league): `franchises` is then empty. */
   franchiseEnabled: boolean;
-  sessions: Array<{ id: string; type: "franchise" | "player"; status: "pending" | "active" | "paused" | "completed"; scheduledAt: string | null; startedAt: string | null; completedAt: string | null }>;
+  sessions: Array<{
+    id: string;
+    type: "franchise" | "player";
+    status: "pending" | "active" | "paused" | "completed";
+    scheduledAt: string | null;
+    startedAt: string | null;
+    completedAt: string | null;
+    /** The nomination order. Before the start: the admin's planned order, or [] (drawn at the start). */
+    ring: string[];
+    /** Pending with an order the admin set (Start will use it). */
+    orderPlanned: boolean;
+  }>;
   current: null | {
     sessionId: string;
     type: "franchise" | "player";
     status: "pending" | "active" | "paused" | "completed";
+    /** As `sessions[].ring`: before the start, the planned order or []. */
     ring: string[];
+    /** Pending with an order the admin set (Start will use it). */
+    orderPlanned: boolean;
     currentNominatorIndex: number;
+    /** Null before the start. */
     nominatorTeamId: string | null;
     nominationDeadline: string | null;
     intermissionUntil: string | null;
@@ -116,7 +132,14 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
         .from(cricketAuctionLots)
         .where(and(eq(cricketAuctionLots.sessionId, current.id), eq(cricketAuctionLots.status, "sold")))
     : [{ n: 0 }];
-  const ring = current ? parseIdList(current.ringOrder) : [];
+  // A pending session's ring is the admin's planned order; one that no longer names every team
+  // once isn't used at the start (see orderForStart), so it shows as [] — drawn at the start.
+  const teamIds = [...data.teams.keys()];
+  const ringOf = (s: { status: string; ringOrder: string }) => {
+    const ids = parseIdList(s.ringOrder);
+    return s.status === "pending" ? (orderForStart(ids, teamIds) ?? []) : ids;
+  };
+  const ring = current ? ringOf(current) : [];
   const rules = data.info.config.squadRules;
   const sales = await recentSales(lid, 20);
   const [history, lastOutcome] = await Promise.all([lot ? lotHistory(lot.id) : Promise.resolve([]), current?.intermissionUntil ? pauseOutcome(current.id, sales) : Promise.resolve(null)]);
@@ -126,21 +149,27 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
     serverTime: new Date().toISOString(),
     leagueId: lid,
     franchiseEnabled,
-    sessions: sessions.map((s) => ({
-      id: s.id,
-      type: s.type,
-      status: s.status,
-      scheduledAt: s.scheduledAt?.toISOString() ?? null,
-      startedAt: s.startedAt?.toISOString() ?? null,
-      completedAt: s.completedAt?.toISOString() ?? null,
-    })),
+    sessions: sessions.map((s) => {
+      const sessionRing = ringOf(s);
+      return {
+        id: s.id,
+        type: s.type,
+        status: s.status,
+        scheduledAt: s.scheduledAt?.toISOString() ?? null,
+        startedAt: s.startedAt?.toISOString() ?? null,
+        completedAt: s.completedAt?.toISOString() ?? null,
+        ring: sessionRing,
+        orderPlanned: s.status === "pending" && sessionRing.length > 0,
+      };
+    }),
     current: current && {
       sessionId: current.id,
       type: current.type,
       status: current.status,
       ring,
+      orderPlanned: current.status === "pending" && ring.length > 0,
       currentNominatorIndex: current.currentNominatorIndex,
-      nominatorTeamId: ring[current.currentNominatorIndex] ?? null,
+      nominatorTeamId: current.status === "pending" ? null : (ring[current.currentNominatorIndex] ?? null),
       nominationDeadline: current.nominationDeadline?.toISOString() ?? null,
       intermissionUntil: current.intermissionUntil?.toISOString() ?? null,
       makeupQueue: parseIdList(current.makeupQueue),

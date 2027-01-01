@@ -6,6 +6,8 @@
  * POST /api/admin/[leagueId]/cricket/auction — { action, … }:
  *        create { type, scheduledAt?, bidTimerSeconds?, nominationTimeoutSeconds?, intermissionSeconds? }
  *        schedule { sessionId, scheduledAt } · delete { sessionId } · start / pause / resume { sessionId }
+ *        set-order { sessionId, teamIds: string[] | null } (before the start: every team once, or
+ *          null for an order drawn at random at the start)
  *        complete { sessionId, force? } · cancel-lot { sessionId } · undo-sale { lotId }
  *        transfer-sale { lotId, toTeamId, price? } (price defaults to the sale price)
  *        grant-turn { sessionId, teamId, position?: "front" | "back" } · dequeue-makeup { sessionId, index? | teamId? }
@@ -35,6 +37,7 @@ import {
   resumeSession,
   scheduleSession,
   setNominator,
+  setPlannedOrder,
   shortSquads,
   simulateAuction,
   startSession,
@@ -102,6 +105,12 @@ export async function POST(request: NextRequest) {
         break;
       case "delete":
         result = await deletePendingSession(leagueId, sessionId);
+        break;
+      case "set-order":
+        if (b.teamIds !== null && !(Array.isArray(b.teamIds) && b.teamIds.every((t) => typeof t === "string"))) {
+          return NextResponse.json({ error: "teamIds must be a list of team ids, or null for a random order" }, { status: 400 });
+        }
+        result = await setPlannedOrder(leagueId, sessionId, b.teamIds as string[] | null);
         break;
       case "start":
         result = await startSession(leagueId, sessionId);

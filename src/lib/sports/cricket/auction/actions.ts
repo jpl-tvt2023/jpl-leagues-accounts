@@ -28,7 +28,7 @@ import { bumpStateVersion, loadCricketLeague } from "../league";
 import { playersStillNeeded } from "./rules";
 import { checkFranchisePurchase, checkPlayerPurchase, cheapestUnsoldBase, franchiseOpening, loadAuctionData } from "./data";
 import { getOpenLot, getSession, logTurnEvent, parseIdList, type ActionResult } from "./engine";
-import { planSetNominator } from "./turns";
+import { orderForStart, planSetNominator } from "./turns";
 import { saveSnapshot } from "../backup";
 import { openingPurseSql } from "../admin";
 
@@ -41,6 +41,11 @@ async function leagueSessions(leagueId: string): Promise<CricketAuctionSession[]
 async function sessionInLeague(leagueId: string, sessionId: string): Promise<CricketAuctionSession | null> {
   const s = await getSession(sessionId);
   return s && s.leagueId === leagueId ? s : null;
+}
+
+/** The league's teams that take part in an auction (every real team). */
+async function auctionTeamIds(leagueId: string): Promise<string[]> {
+  return (await db.select({ id: teams.id }).from(teams).where(and(eq(teams.leagueId, leagueId), eq(teams.isGhost, false)))).map((t) => t.id);
 }
 
 function shuffle<T>(items: T[]): T[] {
@@ -88,6 +93,30 @@ export async function scheduleSession(leagueId: string, sessionId: string, sched
   return { ok: true };
 }
 
+/**
+ * Set the order a session's teams will nominate in, before it starts: every team in the league
+ * exactly once, or null to have Start draw it at random. Kept in `ring_order` until the start.
+ */
+export async function setPlannedOrder(leagueId: string, sessionId: string, teamIds: string[] | null): Promise<ActionResult> {
+  const s = await sessionInLeague(leagueId, sessionId);
+  if (!s) return fail(404, "Session not found");
+  if (s.status !== "pending") return fail(400, "The order can only be set before the session starts");
+  let ring: string[] = [];
+  if (teamIds !== null) {
+    const planned = orderForStart(teamIds, await auctionTeamIds(leagueId));
+    if (!planned) return fail(400, "The order must list every team in the league exactly once");
+    ring = planned;
+  }
+  const res = await db
+    .update(cricketAuctionSessions)
+    .set({ ringOrder: JSON.stringify(ring) })
+    .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending")));
+  if (res.rowsAffected === 0) return fail(400, "The order can only be set before the session starts");
+  await bumpStateVersion(leagueId);
+  await logTurnEvent({ sessionId, leagueId, event: "order-set", actor: "admin", detail: { ring } });
+  return { ok: true };
+}
+
 export async function startSession(leagueId: string, sessionId: string): Promise<ActionResult> {
   const info = await loadCricketLeague(leagueId);
   if (!info) return fail(404, "Not a cricket league");
@@ -99,16 +128,22 @@ export async function startSession(leagueId: string, sessionId: string): Promise
   if (s.type === "player" && info.config.franchiseAuctionEnabled && !sessions.some((x) => x.type === "franchise" && x.status === "completed")) {
     return fail(409, "Finish the franchise auction before the player auction");
   }
-  const teamIds = (await db.select({ id: teams.id }).from(teams).where(and(eq(teams.leagueId, info.league.id), eq(teams.isGhost, false)))).map((t) => t.id);
+  const teamIds = await auctionTeamIds(info.league.id);
   if (teamIds.length < 2) return fail(400, "The league needs at least two teams");
-  const ring = shuffle(teamIds);
+  // The admin's order when it still names every team once; otherwise drawn now.
+  const planned = orderForStart(parseIdList(s.ringOrder), teamIds);
+  const ring = planned ?? shuffle(teamIds);
   const res = await db
     .update(cricketAuctionSessions)
     .set({ status: "active", ringOrder: JSON.stringify(ring), currentNominatorIndex: 0, nominationDeadline: null, intermissionUntil: null, startedAt: new Date() })
-    .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending")));
-  if (res.rowsAffected === 0) return fail(409, "This session has already started");
+    // Also pinned to the order read above, so an order saved at the same moment isn't lost.
+    .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending"), eq(cricketAuctionSessions.ringOrder, s.ringOrder)));
+  if (res.rowsAffected === 0) {
+    const now = await sessionInLeague(info.league.id, sessionId);
+    return fail(409, now?.status === "pending" ? "The nomination order just changed — press Start again" : "This session has already started");
+  }
   await bumpStateVersion(info.league.id);
-  await logTurnEvent({ sessionId, leagueId: info.league.id, event: "started", actor: "admin", detail: { ring } });
+  await logTurnEvent({ sessionId, leagueId: info.league.id, event: "started", actor: "admin", detail: { ring, planned: planned !== null } });
   return { ok: true };
 }
 
@@ -317,7 +352,8 @@ export async function transferSale(leagueId: string, lotId: string, toTeamId: st
  */
 export async function grantMakeupTurn(leagueId: string, sessionId: string, teamId: string, position: "front" | "back" = "back"): Promise<ActionResult> {
   const s = await sessionInLeague(leagueId, sessionId);
-  if (!s || s.status === "completed") return fail(400, "The session isn't running");
+  // Not before the start either: a pending session's ring is only the planned order.
+  if (!s || s.status === "completed" || s.status === "pending") return fail(400, "The session isn't running");
   if (!parseIdList(s.ringOrder).includes(teamId)) return fail(400, "That team isn't in this session");
   const owed = parseIdList(s.makeupQueue);
   const queue = position === "front" ? [teamId, ...owed] : [...owed, teamId];

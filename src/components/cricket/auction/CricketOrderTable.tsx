@@ -8,12 +8,13 @@ import { ROLES } from "@/lib/sports/cricket/squad-rules";
 import type { LeagueView } from "@/lib/sports/cricket/league";
 import type { RoomState } from "./useAuctionFeed";
 import { PlayerChips } from "./PlayerChips";
-import { squadPriceText } from "../view-helpers";
+import { orderTableTitle, squadPriceText } from "../view-helpers";
 
 /**
  * The cricket room's nomination order and squad board: ring order, purses, WK / BAT / AR / BOWL
  * counts against the league's minimums, owned franchise, penalty slots and owed make-up turns; a row
- * opens to the team's squad by role.
+ * opens to the team's squad by role. Before the start its title says whether the admin set the
+ * order (the rows are in that order) or Start draws it.
  */
 export function CricketOrderTable({ theme, state, view }: { theme: RoomTheme; state: RoomState; view: LeagueView | null }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -90,5 +91,14 @@ export function CricketOrderTable({ theme, state, view }: { theme: RoomTheme; st
     };
   });
 
-  return <OrderTable theme={theme} categoryLabels={[...ROLES]} rows={rows} expandedId={expanded} onToggle={(id) => setExpanded((e) => (e === id ? null : id))} />;
+  return (
+    <OrderTable
+      theme={theme}
+      title={orderTableTitle(cur)}
+      categoryLabels={[...ROLES]}
+      rows={rows}
+      expandedId={expanded}
+      onToggle={(id) => setExpanded((e) => (e === id ? null : id))}
+    />
+  );
 }

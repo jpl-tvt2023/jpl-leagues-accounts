@@ -14,10 +14,106 @@ type AdminState = AuctionSnapshot & {
 const btn = "rounded-lg border border-white/15 px-3 py-1.5 text-sm text-gray-200 hover:bg-white/10 disabled:opacity-40";
 const primary = "rounded-lg bg-green-500 px-3 py-1.5 text-sm font-semibold text-slate-900 hover:bg-green-400 disabled:opacity-40";
 
+function shuffled<T>(items: readonly T[]): T[] {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 /**
- * The console's Auction tab: set up and start sessions, a summary of what's live, and starting
- * over. Running the auction — the live lot, turn corrections, nominating for a team, undoing or
- * moving sales — happens in the host room (/admin/[leagueId]/cricket/auction).
+ * A pending session's nomination order: the one the admin set, or drawn at random when Start is
+ * pressed. Edited as a draft (up / down, shuffle) and saved in one go; the 3 s refresh leaves an
+ * open draft alone.
+ */
+function NominationOrder({
+  session,
+  teams,
+  busy,
+  onSave,
+}: {
+  session: AdminState["sessions"][number];
+  teams: AdminState["teams"];
+  busy: boolean;
+  onSave: (teamIds: string[] | null) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const nameOf = (id: string) => teams.find((t) => t.id === id)?.displayName ?? "—";
+  const byName = () => [...teams].sort((a, b) => a.displayName.localeCompare(b.displayName, undefined, { numeric: true })).map((t) => t.id);
+  const move = (i: number, by: -1 | 1) =>
+    setDraft((d) => {
+      if (!d || i + by < 0 || i + by >= d.length) return d;
+      const next = [...d];
+      [next[i], next[i + by]] = [next[i + by], next[i]];
+      return next;
+    });
+
+  if (!draft) {
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-400">
+        <span>
+          Nomination order:{" "}
+          {session.orderPlanned ? session.ring.map((id, i) => `${i + 1}. ${nameOf(id)}`).join(" · ") : "drawn at random when you press Start."}
+        </span>
+        <button type="button" disabled={busy} className={btn} onClick={() => setDraft(session.orderPlanned ? [...session.ring] : byName())}>
+          {session.orderPlanned ? "Change order" : "Set the order"}
+        </button>
+        {session.orderPlanned && (
+          <button type="button" disabled={busy} className={btn} title="Go back to an order drawn at random at the start" onClick={() => void onSave(null)}>
+            Clear order
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-3 rounded-lg border border-white/10 bg-black/20 p-3">
+      <div className="text-xs text-gray-400">Nomination order — the first team nominates first, then round in this order.</div>
+      <ol aria-label="Nomination order" className="mt-2 space-y-1 text-xs">
+        {draft.map((id, i) => (
+          <li key={id} className="flex items-center gap-1.5 rounded-lg bg-white/5 px-2 py-1">
+            <span className="w-5 text-right text-gray-500">{i + 1}</span>
+            <span className="truncate text-white">{nameOf(id)}</span>
+            <span className="ml-auto flex items-center gap-1 text-gray-400">
+              <button type="button" aria-label={`Move ${nameOf(id)} up`} disabled={i === 0} onClick={() => move(i, -1)} className="px-1 hover:text-white disabled:opacity-30">
+                ↑
+              </button>
+              <button type="button" aria-label={`Move ${nameOf(id)} down`} disabled={i === draft.length - 1} onClick={() => move(i, 1)} className="px-1 hover:text-white disabled:opacity-30">
+                ↓
+              </button>
+            </span>
+          </li>
+        ))}
+      </ol>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} className={btn} onClick={() => setDraft(shuffled(draft))}>
+          Shuffle
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className={primary}
+          onClick={async () => {
+            if (await onSave(draft)) setDraft(null);
+          }}
+        >
+          Save order
+        </button>
+        <button type="button" disabled={busy} className={btn} onClick={() => setDraft(null)}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The console's Auction tab: set up and start sessions (and, before the start, their nomination
+ * order), a summary of what's live, and starting over. Running the auction — the live lot, turn
+ * corrections, nominating for a team, undoing or moving sales — happens in the host room
+ * (/admin/[leagueId]/cricket/auction).
  */
 export function CricketAuctionAdmin({
   leagueId,
@@ -149,6 +245,7 @@ export function CricketAuctionAdmin({
                   )}
                 </span>
               </div>
+              {s.status === "pending" && <NominationOrder session={s} teams={state.teams} busy={busy} onSave={(teamIds) => act({ action: "set-order", sessionId: s.id, teamIds })} />}
             </li>
           ))}
         </ul>

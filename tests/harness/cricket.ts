@@ -233,10 +233,12 @@ export async function commitCarryOver(request: APIRequestContext, slug: string, 
 /** The parts of the auction room's snapshot (GET /api/cricket/auction/state) the specs read. */
 export type CricketAuctionSnapshot = {
   myTeamId: string | null;
+  sessions: Array<{ id: string; type: "franchise" | "player"; status: string; ring: string[]; orderPlanned: boolean }>;
   current: null | {
     sessionId: string;
     type: "franchise" | "player";
     status: string;
+    orderPlanned: boolean;
     nominatorTeamId: string | null;
     nominationDeadline: string | null;
     intermissionUntil: string | null;
