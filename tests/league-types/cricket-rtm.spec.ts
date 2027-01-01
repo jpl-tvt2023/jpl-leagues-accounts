@@ -218,6 +218,15 @@ test.describe.serial("cricket: RTM (Right to Match)", () => {
     expect((await cricketAuctionAdmin(request, slug, { action: "start", sessionId: main.sessionId })).status).toBe(200);
     const started = await cricketAuctionAdmin(request, slug, { action: "update", sessionId: main.sessionId, rtmCards: 3 });
     expect(started.status).toBe(400);
+
+    // Another league's console can't reach into this session: nominating or deciding for it there
+    // is "not found", and no lot opens.
+    await waitForCricketAuction(request, slug, (x) => !!x.current?.nominationDeadline);
+    const foreignNominate = await cricketAuctionAdmin(request, plain.slug, { action: "nominate", sessionId: main.sessionId, playerId: playerId.get("MI1") });
+    expect(foreignNominate.status).toBe(404);
+    const foreignRtm = await cricketAuctionAdmin(request, plain.slug, { action: "rtm", sessionId: main.sessionId, lotId: "none", decision: "pass" });
+    expect(foreignRtm.status).toBe(404);
+    expect((await state(request, main)).current!.lot).toBeNull();
   });
 
   test("team: the holder is offered the Right to Match — a late bid is refused; match, a final raise, match again: sold via RTM", async ({ request }) => {

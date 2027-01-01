@@ -19,7 +19,8 @@
  *        rtm { sessionId, lotId, decision: "match" | "pass" | "raise" | "keep", amount? } — the host
  *          makes the open lot's Right to Match decision for whichever team it's waiting on
  *
- * League admins and the superadmin may run a cricket league's auction.
+ * League admins and the superadmin may run a cricket league's auction. Every action is scoped to this
+ * league: a session, lot or team of another league is refused as not found.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -98,6 +99,9 @@ export async function POST(request: NextRequest) {
     const b = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const sessionId = str(b.sessionId);
     const when = (v: unknown) => (typeof v === "string" && v ? new Date(v) : null);
+    // For the engine calls that take a bare session id: it must be one of this league's.
+    const sessionElsewhere = async () => (await getSession(sessionId))?.leagueId !== leagueId;
+    const sessionNotFound = () => NextResponse.json({ error: "Session not found" }, { status: 404 });
     let result: { ok: boolean; status?: number; error?: string } & Record<string, unknown>;
     switch (b.action) {
       case "create":
@@ -164,13 +168,14 @@ export async function POST(request: NextRequest) {
       case "nominate": {
         const target = typeof b.playerId === "number" ? { playerId: b.playerId } : typeof b.cricketTeamId === "number" ? { cricketTeamId: b.cricketTeamId } : null;
         if (!target) return NextResponse.json({ error: "Say what you're nominating" }, { status: 400 });
+        if (await sessionElsewhere()) return sessionNotFound();
         result = await nominateLot(sessionId, null, target);
         break;
       }
       case "rtm": {
         const decision = parseRtmDecision(b.decision, b.amount);
         if (!decision) return NextResponse.json({ error: 'decision must be "match", "pass" or "keep", or "raise" with an amount' }, { status: 400 });
-        if ((await getSession(sessionId))?.leagueId !== leagueId) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+        if (await sessionElsewhere()) return sessionNotFound();
         result = await decideRtm(sessionId, null, str(b.lotId), decision);
         break;
       }
