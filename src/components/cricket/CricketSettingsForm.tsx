@@ -70,6 +70,7 @@ export function CricketSettingsForm({
   managers,
   onManagers,
   tournamentLocked = false,
+  purseNote,
 }: {
   format: string;
   value: CricketLeagueSettings;
@@ -78,6 +79,8 @@ export function CricketSettingsForm({
   managers?: number;
   onManagers?: (n: number) => void;
   tournamentLocked?: boolean;
+  /** Shown in place of the purse field when purses don't come from it (a carried-over league). */
+  purseNote?: string;
 }) {
   const [tournaments, setTournaments] = useState<TournamentOption[] | null>(null);
 
@@ -133,14 +136,21 @@ export function CricketSettingsForm({
         )}
         {/* The browser only accepts min + k × step, so min must be a multiple of step: any multiple
             of ₹5 L (the smallest bid step) — 10000 = ₹100 Cr — is valid. */}
-        <NumberField
-          label="Purse per team (lakhs)"
-          value={value.purse}
-          min={5}
-          step={5}
-          hint={formatLakhs(value.purse)}
-          onChange={(v) => onChange({ ...value, purse: v ?? 1 })}
-        />
+        {purseNote ? (
+          <div className="text-sm text-gray-300">
+            Purse per team
+            <p className="mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-gray-300">{purseNote}</p>
+          </div>
+        ) : (
+          <NumberField
+            label="Purse per team (lakhs)"
+            value={value.purse}
+            min={5}
+            step={5}
+            hint={formatLakhs(value.purse)}
+            onChange={(v) => onChange({ ...value, purse: v ?? 1 })}
+          />
+        )}
         <NumberField
           label="Penalty redeem price (lakhs)"
           value={value.penaltyRedeemPrice}

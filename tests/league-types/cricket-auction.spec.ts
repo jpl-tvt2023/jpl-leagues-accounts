@@ -12,6 +12,8 @@ import { and, eq } from "drizzle-orm";
 import {
   apiSignInSuperadmin,
   apiSignInTeam,
+  cricketAuctionAdmin as admin,
+  cricketAuctionState as state,
   createCricketAuctionLeague,
   ensureTeamPerson,
   miniPoints,
@@ -22,64 +24,11 @@ import {
   uiSignInTeam,
   uniqueSlug,
   uploadCricketSheet,
+  waitForCricketAuction as waitFor,
   type CricketLeagueRef,
 } from "../harness";
 import { cricketFranchiseOwnership, cricketSquadPlayers, cricketTeamState, cricketPlayers, cricketPlayerPoints } from "../../src/lib/db/schema-cricket";
 import { formatLakhs } from "../../src/lib/format/currency";
-
-type Snapshot = {
-  myTeamId: string | null;
-  current: null | {
-    sessionId: string;
-    type: "franchise" | "player";
-    status: string;
-    nominatorTeamId: string | null;
-    nominationDeadline: string | null;
-    intermissionUntil: string | null;
-    ring: string[];
-    makeupQueue: string[];
-    lastOutcome: null | { type: "sold" | "penalised" | "skipped"; teamId: string | null; price?: number; kind?: string; name?: string };
-    lot: null | {
-      id: string;
-      kind: string;
-      name: string;
-      currentHighBid: number;
-      currentHighBidderId: string;
-      nextMinBid: number;
-      expiresAt: string;
-      playerId: number | null;
-      cricketTeamId: number | null;
-      history: Array<{ teamId: string; amount: number; type: string }>;
-    };
-  };
-  teams: Array<{ id: string; purse: number; maxBid: number; penaltySlots: number; squadSize: number; franchiseId: number | null }>;
-  franchises: Array<{ id: number; code: string; openingPrice: number; ownerTeamId: string | null }>;
-};
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function state(request: APIRequestContext, slug: string): Promise<Snapshot> {
-  const res = await request.get(`/api/cricket/auction/state?league=${slug}`);
-  expect(res.status()).toBe(200);
-  return res.json();
-}
-
-/** Poll the state (each read also advances the clock) until `pred` holds. */
-async function waitFor(request: APIRequestContext, slug: string, pred: (s: Snapshot) => boolean, timeoutMs = 40_000): Promise<Snapshot> {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const s = await state(request, slug);
-    if (pred(s)) return s;
-    if (Date.now() > end) throw new Error(`timed out waiting; last state: ${JSON.stringify(s.current)}`);
-    await sleep(1000);
-  }
-}
-
-async function admin(request: APIRequestContext, slug: string, body: Record<string, unknown>) {
-  await apiSignInSuperadmin(request);
-  const res = await request.post(`/api/admin/${slug}/cricket/auction`, { data: body });
-  return { status: res.status(), body: await res.json() };
-}
 
 test.describe.serial("cricket: auction engine", () => {
   test.setTimeout(240_000);

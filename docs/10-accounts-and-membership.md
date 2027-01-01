@@ -182,6 +182,12 @@ The logic lives in [`src/lib/membership.ts`](../src/lib/membership.ts). Every mu
   - open in a real browser, sign in, pick a username, join, or wait for approval;
   - or "already in this league", or a clear message for a broken link.
   - Joining claims the first open, non-ghost team as its owner, then lands on `/{slug}/setup`.
+  - **Reserved teams** (`team_reservations`, migration 0032): a team can be kept for one email —
+    the cricket carry-over import writes these for a league moved in with its teams formed. A joiner
+    whose Google email matches gets that team (and the reservation goes); everyone else is only
+    given teams nobody is kept. With only reserved teams left, joining says so (code `reserved`)
+    and spends no invite use. An admin assigning someone to a team directly clears its reservation.
+    Approving a join request claims the same way.
   - With approval on, it files a `join_requests` row instead.
 - **Team setup** (`/{slug}/setup`). Each person sets up only their own part; no login ID to choose (the team key is internal).
   - TVT / Continental owner: team name → pick one of their saved FPL teams → invite their partner.

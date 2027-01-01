@@ -4,6 +4,7 @@
  */
 
 import { expect, type APIRequestContext } from "@playwright/test";
+import { apiSignInSuperadmin } from "./auth";
 
 type Row = Record<string, string | number>;
 
@@ -149,6 +150,8 @@ export interface CricketLeagueRef {
   slug: string;
   name: string;
   teamSize: number;
+  /** The league's invite link token (members leagues get one when created). */
+  inviteToken: string | null;
 }
 
 /** Squad rules small enough for the mini dataset (24 players): 4–6 players, at least 1 WK and 1 BOWL. */
@@ -204,5 +207,85 @@ export async function createCricketAuctionLeague(
   });
   const body = await res.json();
   expect(res.status(), JSON.stringify(body)).toBe(200);
-  return { id: body.id, slug: body.slug, name: body.name, teamSize: body.teamSize };
+  return { id: body.id, slug: body.slug, name: body.name, teamSize: body.teamSize, inviteToken: body.invite?.token ?? null };
+}
+
+/** A carry-over response body, loosely typed for assertions. */
+export type CarryOverBody = Record<string, unknown> & { error?: string; validationHash?: string; canCommit?: boolean; issues?: unknown[]; changes?: unknown[] };
+
+/** POST to a league's carry-over route as the superadmin: { status, body }. */
+export async function postCarryOver(request: APIRequestContext, slug: string, body: Record<string, unknown>): Promise<{ status: number; body: CarryOverBody }> {
+  await apiSignInSuperadmin(request);
+  const res = await request.post(`/api/admin/${slug}/cricket/carry-over`, { data: body });
+  return { status: res.status(), body: await res.json().catch(() => ({})) };
+}
+
+/** Validate then commit a carry-over (confirming changes); fails the test unless it saves. */
+export async function commitCarryOver(request: APIRequestContext, slug: string, body: { teams: Row[]; squads: Row[]; topUp: number }): Promise<CarryOverBody> {
+  const v = await postCarryOver(request, slug, { mode: "validate", ...body });
+  expect(v.status, JSON.stringify(v.body)).toBe(200);
+  expect(v.body.canCommit, JSON.stringify(v.body.issues)).toBe(true);
+  const c = await postCarryOver(request, slug, { mode: "commit", ...body, validationHash: v.body.validationHash, confirmChanges: true });
+  expect(c.status, JSON.stringify(c.body)).toBe(200);
+  return c.body;
+}
+
+/** The parts of the auction room's snapshot (GET /api/cricket/auction/state) the specs read. */
+export type CricketAuctionSnapshot = {
+  myTeamId: string | null;
+  current: null | {
+    sessionId: string;
+    type: "franchise" | "player";
+    status: string;
+    nominatorTeamId: string | null;
+    nominationDeadline: string | null;
+    intermissionUntil: string | null;
+    ring: string[];
+    makeupQueue: string[];
+    lastOutcome: null | { type: "sold" | "penalised" | "skipped"; teamId: string | null; price?: number; kind?: string; name?: string };
+    lot: null | {
+      id: string;
+      kind: string;
+      name: string;
+      currentHighBid: number;
+      currentHighBidderId: string;
+      nextMinBid: number;
+      expiresAt: string;
+      playerId: number | null;
+      cricketTeamId: number | null;
+      history: Array<{ teamId: string; amount: number; type: string }>;
+    };
+  };
+  teams: Array<{ id: string; purse: number; maxBid: number; penaltySlots: number; squadSize: number; franchiseId: number | null }>;
+  franchises: Array<{ id: number; code: string; openingPrice: number; ownerTeamId: string | null }>;
+};
+
+/** The room's state as whoever `request` is signed in as (each read also advances the clock). */
+export async function cricketAuctionState(request: APIRequestContext, slug: string): Promise<CricketAuctionSnapshot> {
+  const res = await request.get(`/api/cricket/auction/state?league=${slug}`);
+  expect(res.status()).toBe(200);
+  return res.json();
+}
+
+/** Poll the room's state until `pred` holds. A started session opens its first window on a read. */
+export async function waitForCricketAuction(
+  request: APIRequestContext,
+  slug: string,
+  pred: (s: CricketAuctionSnapshot) => boolean,
+  timeoutMs = 40_000,
+): Promise<CricketAuctionSnapshot> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const s = await cricketAuctionState(request, slug);
+    if (pred(s)) return s;
+    if (Date.now() > end) throw new Error(`timed out waiting; last state: ${JSON.stringify(s.current)}`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** POST an auction action as the superadmin: { status, body }. */
+export async function cricketAuctionAdmin(request: APIRequestContext, slug: string, body: Record<string, unknown>) {
+  await apiSignInSuperadmin(request);
+  const res = await request.post(`/api/admin/${slug}/cricket/auction`, { data: body });
+  return { status: res.status(), body: await res.json() };
 }

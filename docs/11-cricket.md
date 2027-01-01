@@ -148,9 +148,10 @@ Laid out like the FPL auction console, with its sections in its order (`admin/[l
 | Members | The league's invite link, join requests and rosters (shared with FPL) | `../MembersTab` |
 | Backup | Download a backup, take one now, restore from a file or a saved snapshot | `CricketBackupTab`, `backup.ts`, `api/admin/[slug]/cricket/{backup,backups,backups/[id],restore}` |
 | Scoring | Tournament data status (fixtures, playoffs, scored), link to the data, standings | — |
+| Carry-over | **Simple leagues only.** Bring in teams, purses left and retained players from a league already running; top-up; reserved teams (see below) | `CricketCarryOverTab`, `GET/POST api/admin/[slug]/cricket/carry-over`, `carry-over.ts` |
 | Auction | Sessions, the live lot, corrections | `CricketAuctionAdmin` |
-| Finance | Per team: players bought, franchise, penalty redemptions, spent, purse left — flagged if they don't add up | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
-| Settings | League settings, Mark complete / Reopen | `CricketSettingsForm` |
+| Finance | Per team: opening purse, retained players (not charged), players bought, franchise, penalty redemptions, spent, purse left — flagged if they don't add up to the opening purse | `CricketFinanceTab`, `GET api/admin/[slug]/cricket/finance`, `financeRows` |
+| Settings | League settings, Mark complete / Reopen (a carried league shows a note in place of the purse) | `CricketSettingsForm` |
 | Feedback | League feedback (shared with FPL) | `../FeedbackTab` |
 
 A cricket league's teams are made when it is created (their purses live in `cricket_team_state`), so
@@ -170,6 +171,47 @@ Backups are **version 2** since the carry-over: squads carry `acquiredVia`, team
 are restored with no lot and no session, and a synthetic completed player session is only made for
 *bought* players — so a backup taken after an import but before the auction restores with the
 auction still to run. Version 1 backups still restore, as a league with no carry-over.
+
+## Carry-over (a league moved in mid-cycle)
+
+For leagues that already run elsewhere — e.g. a 3-year cycle in its third year, with releases made.
+The league is created here as a **Simple** league on the new tournament; its teams then arrive with
+the players they kept and the purse they have left, and **one ordinary auction** runs over everyone
+nobody kept (the unsold and released players — the pool already excludes owned players).
+
+- **Workbook** (`sheets/carry-over.ts`, `.xlsx` only, parsed in the browser by
+  `sheets/carry-over-client.ts`; the template is prefilled from the league):
+  - **Teams**: `league_team` (the league's current team, prefilled — keep it), `team` (the name to
+    use, ≤ 60), `purse_left` (lakhs), `manager_email` (optional).
+  - **Squads**: `team`, `player_name`, `ipl_team` (optional — players change teams between seasons;
+    without it the name must be unique in the tournament), `price` (optional, lakhs, for the record;
+    blank = 0, shown as "—"), `player_id` (optional, for teammates with one name).
+  - The template also has the tournament's **Players** (reference only) and **Notes**.
+- **Matching.** A Teams row is the league team named in `league_team`; else the team of the same
+  name; else the next placeholder ("Team 1", "Team 2" …). Every league team needs a row; a team can't
+  be added.
+- **Errors** (nothing saved): unknown/duplicate teams, names over 60, a missing or bad `purse_left`,
+  a bad or repeated email, an email that is a superadmin's or already on another team of the league,
+  unknown or ambiguous players (with "did you mean"), a player on two rows, a squad bigger than the
+  squad size, or auction purchases already made. **Warnings** (saved): role, overseas or per-team
+  limits broken, role minimums that can no longer fit, a purse that can't complete the squad at the
+  cheapest base price, a full squad (it sits out), renaming a team that already has a manager.
+- **Saving** follows the upload contract (`validate` → `commit`; 409 stale, 422 errors, 428 changes
+  without `confirmChanges`) and is one transaction: retained squad rows (`acquired_via = 'retained'`,
+  no lot), team renames (parked on a unique name first, so two teams can swap), each team's
+  `carried_purse` and purse = purse left + **top-up**, reservations, and the league's
+  `carry_over_top_up` / `carried_over_at`. A `carry-over` snapshot is stored afterwards.
+- **Top-up** is one number for every team (on the tab, not in the file); changing it alone
+  recomputes every carried purse. **Remove carry-over** puts everyone back on the league purse.
+- **Reserved teams.** A team with a `manager_email` is kept for that person (`team_reservations`):
+  joining through the invite with that Google email lands them on it; nobody else is given it.
+- **Locks** once any auction session leaves "pending". Until then it can be uploaded again — what
+  changes (names, purses, the top-up, kept players removed/moved/repriced, reservations) is listed
+  for confirmation first.
+- **Afterwards**: retained players score like any squad player, count towards the squad size, show
+  a "Retained" tag, are left out of "bought" in the final results and of spending in Finance, can't be
+  nominated ("already in a squad"), and survive an auction reset. Resets and settings saves put each
+  team back to its opening purse (`openingPurse`: carried purse + top-up, else the league purse).
 
 ## Scoring (`scoring.ts`)
 
@@ -201,5 +243,6 @@ club-tiers) call `refuseUnlessFplAuction`.
 ## Later (not built yet)
 
 Multi-series windows (tournament `kind = "window"` and per-series fixtures are already modelled),
-IPL retention across seasons (keep `player_id` stable across uploads), Triple Crown per-format tables
-(points are stored per fixture with its format), and chips.
+retention and release between seasons *inside* the portal (the carry-over covers a league arriving
+mid-cycle; a league that finishes a season here can't yet roll into the next one), Triple Crown
+per-format tables (points are stored per fixture with its format), and chips.

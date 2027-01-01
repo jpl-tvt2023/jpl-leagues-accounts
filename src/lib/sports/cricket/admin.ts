@@ -24,6 +24,7 @@ import {
 } from "@/lib/db";
 import { bumpStateVersion, loadCricketLeague, type CricketLeagueInfo } from "./league";
 import { openingPurse, validateCricketSettings, type CricketLeagueSettings } from "./league-settings";
+import { MAX_TEAM_NAME, normalizeTeamName } from "./sheets/carry-over";
 
 export class CricketAdminError extends Error {
   constructor(message: string, readonly status: number) {
@@ -194,9 +195,9 @@ export async function listManagerTeams(leagueId: string): Promise<ManagerTeamRow
 export async function renameTeam(leagueId: string, teamId: string, rawName: unknown): Promise<void> {
   const info = await requireCricketLeague(leagueId);
   const lid = info.league.id;
-  const name = typeof rawName === "string" ? rawName.trim().replace(/\s+/g, " ") : "";
+  const name = typeof rawName === "string" ? normalizeTeamName(rawName) : "";
   if (!name) throw new CricketAdminError("The team name is required", 400);
-  if (name.length > 60) throw new CricketAdminError("The team name is too long (60 characters at most)", 400);
+  if (name.length > MAX_TEAM_NAME) throw new CricketAdminError(`The team name is too long (${MAX_TEAM_NAME} characters at most)`, 400);
   const [team] = await db.select({ id: teams.id }).from(teams).where(and(eq(teams.id, teamId), eq(teams.leagueId, lid))).limit(1);
   if (!team) throw new CricketAdminError("That team isn't in this league", 404);
   const [clash] = await db

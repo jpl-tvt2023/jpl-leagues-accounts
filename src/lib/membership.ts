@@ -20,6 +20,7 @@ import {
   leagues,
   players,
   teamMembers,
+  teamReservations,
   teams,
   users,
   type LeagueInvite,
@@ -307,8 +308,9 @@ export async function teamOfUserInLeague(userId: string, leagueId: string): Prom
 }
 
 /**
- * Give `userId` the first open team in the league, as its owner. Retries on the next slot if
- * someone else claims the same one at the same instant.
+ * Give `userId` an open team in the league, as its owner: the team kept for their email (see
+ * team_reservations — a league moved in with its teams formed), else the first open team nobody has
+ * been kept. Retries on the next slot if someone else claims the same one at the same instant.
  */
 export async function claimOpenSlot(leagueId: string, userId: string, viaInviteId: string | null): Promise<string> {
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -316,18 +318,41 @@ export async function claimOpenSlot(leagueId: string, userId: string, viaInviteI
       return await writeTx(async (tx) => {
         await assertNotSuperadmin(tx, userId, SUPERADMIN_CANNOT_JOIN);
         if (await alreadyInLeague(tx, userId, leagueId)) throw new MembershipError("You're already in this league.", 409, "already-member");
-        const [slot] = await tx
-          .select({ id: teams.id, name: teams.name })
-          .from(teams)
-          .where(openSlotCondition(leagueId))
-          .orderBy(asc(teams.createdAt), asc(teams.id))
-          .limit(1);
-        if (!slot) throw new MembershipError("This league is full.", 409, "league-full");
+        const [me] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+        const email = me?.email.trim().toLowerCase() ?? "";
+        const [kept] = email
+          ? await tx
+              .select({ id: teams.id, name: teams.name })
+              .from(teams)
+              .innerJoin(teamReservations, eq(teamReservations.teamId, teams.id))
+              .where(and(openSlotCondition(leagueId), eq(teamReservations.email, email)))
+              .limit(1)
+          : [];
+        const [slot] = kept
+          ? [kept]
+          : await tx
+              .select({ id: teams.id, name: teams.name })
+              .from(teams)
+              .where(and(openSlotCondition(leagueId), notExists(tx.select({ one: sql`1` }).from(teamReservations).where(eq(teamReservations.teamId, teams.id)))))
+              .orderBy(asc(teams.createdAt), asc(teams.id))
+              .limit(1);
+        if (!slot) {
+          const [reservedOnly] = await tx.select({ id: teams.id }).from(teams).where(openSlotCondition(leagueId)).limit(1);
+          if (reservedOnly) {
+            throw new MembershipError(
+              "The teams left in this league are kept for their managers. Sign in with the email your league admin has for you, or ask them to add you.",
+              409,
+              "reserved",
+            );
+          }
+          throw new MembershipError("This league is full.", 409, "league-full");
+        }
         if (viaInviteId && !(await spendInvite(tx, viaInviteId))) {
           throw new MembershipError("This invite link has been used up. Ask your league admin for a new one.", 410, "used-up");
         }
         await tx.insert(teamMembers).values({ id: generateId(), teamId: slot.id, leagueId, userId, role: "owner" });
-        await audit(tx, "MEMBER_JOINED", `Joined and claimed ${slot.name}`, { userId, leagueId, teamId: slot.id });
+        if (kept) await tx.delete(teamReservations).where(eq(teamReservations.teamId, slot.id));
+        await audit(tx, "MEMBER_JOINED", `Joined and claimed ${slot.name}${kept ? " (kept for them)" : ""}`, { userId, leagueId, teamId: slot.id });
         return slot.id;
       });
     } catch (err) {
@@ -674,6 +699,8 @@ export async function assignToTeam(leagueId: string, teamId: string, userId: str
       if (current.length >= maxMembersFor(team.format)) throw new MembershipError("That team already has its full line-up.", 409, "team-full");
       const role = current.some((m) => m.role === "owner") ? "member" : "owner";
       await tx.insert(teamMembers).values({ id: generateId(), teamId, leagueId, userId, role });
+      // The admin chose who gets this team: any place kept for someone's email goes.
+      await tx.delete(teamReservations).where(eq(teamReservations.teamId, teamId));
       await audit(tx, "MEMBER_ASSIGNED", `Assigned to ${team.name} by admin ${adminUserId ?? "(system)"}`, { userId, leagueId, teamId });
     });
   } catch (err) {

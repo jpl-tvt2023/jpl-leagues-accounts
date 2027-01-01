@@ -8,6 +8,8 @@ export const SHEET_KINDS: readonly SheetKind[] = ["teams", "players", "fixtures"
 export type RawRow = Record<string, unknown> & { __row?: number };
 
 export interface SheetIssue {
+  /** The sheet, in a workbook of several (the carry-over's Teams / Squads); absent otherwise. */
+  sheet?: string;
   /** Spreadsheet row number (the header is row 1), or 0 for a whole-file problem. */
   row: number;
   column?: string;

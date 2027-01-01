@@ -7,7 +7,9 @@ import { AppNav } from "@/components/AppNav";
 import { LoadingScreen } from "@/components/LoadingScreen";
 import { CricketSettingsForm } from "@/components/cricket/CricketSettingsForm";
 import { CRICKET_AUCTION_FORMAT, formatCaps } from "@/lib/sports/registry";
+import { carryOverAllowed } from "@/lib/sports/cricket/league-settings";
 import { getFormatPalette } from "@/lib/format-palette";
+import { formatLakhs } from "@/lib/format/currency";
 import type { CricketLeagueSettings } from "@/lib/sports/cricket/league-settings";
 import { MembersTab } from "../MembersTab";
 import { FeedbackTab } from "../FeedbackTab";
@@ -15,19 +17,27 @@ import { CricketAuctionAdmin } from "./CricketAuctionAdmin";
 import { CricketManagersTab } from "./CricketManagersTab";
 import { CricketBackupTab } from "./CricketBackupTab";
 import { CricketFinanceTab } from "./CricketFinanceTab";
+import { CricketCarryOverTab } from "./CricketCarryOverTab";
 
 // Same sections, order and look as the FPL auction console (admin/[leagueId]/page.tsx).
-type Tab = "managers" | "members" | "backup" | "scoring" | "auction" | "finance" | "settings" | "feedback";
+type Tab = "managers" | "members" | "backup" | "scoring" | "carry-over" | "auction" | "finance" | "settings" | "feedback";
 const TABS: { id: Tab; label: string }[] = [
   { id: "managers", label: "Manager Management" },
   { id: "members", label: "Members" },
   { id: "backup", label: "Backup" },
   { id: "scoring", label: "Scoring" },
+  // Simple leagues only (see tabsFor): bring in squads from a league already running.
+  { id: "carry-over", label: "Carry-over" },
   { id: "auction", label: "Auction" },
   { id: "finance", label: "Finance" },
   { id: "settings", label: "Settings" },
   { id: "feedback", label: "Feedback" },
 ];
+
+/** The console's tabs for a league of `format`: Carry-over only where a league can have one. */
+function tabsFor(format: string | undefined) {
+  return TABS.filter((t) => t.id !== "carry-over" || carryOverAllowed(format));
+}
 
 interface ConfigPayload {
   league: { id: string; slug: string; name: string; season: string; format: string; teamSize: number };
@@ -45,6 +55,7 @@ interface ConfigPayload {
   settings: CricketLeagueSettings;
   completedAt: string | null;
   settingsLocked: boolean;
+  carryOver: { topUp: number; carriedOverAt: string } | null;
 }
 
 type Message = { type: "success" | "error"; text: string };
@@ -167,7 +178,7 @@ function CricketAdminConsole() {
             {/* Tabs */}
             <div className="mb-8 border-b border-white/10 pb-4">
               <div role="group" aria-label="Section" className="flex flex-wrap gap-2 sm:gap-4">
-                {TABS.map((x) => (
+                {tabsFor(config.league.format).map((x) => (
                   <button
                     key={x.id}
                     type="button"
@@ -254,6 +265,10 @@ function CricketAdminConsole() {
               />
             )}
 
+            {tab === "carry-over" && carryOverAllowed(config.league.format) && (
+              <CricketCarryOverTab leagueId={leagueId} leagueSlug={config.league.slug} onMessage={onMessage} onChanged={() => setVersion((v) => v + 1)} />
+            )}
+
             {tab === "finance" && <CricketFinanceTab key={version} leagueId={leagueId} franchiseEnabled={config.settings.franchiseAuctionEnabled} />}
 
             {tab === "settings" && (
@@ -264,7 +279,17 @@ function CricketAdminConsole() {
                       The auction has started, so only the timers can change now.
                     </p>
                   )}
-                  <CricketSettingsForm format={format} value={draft} onChange={setDraft} tournamentLocked />
+                  <CricketSettingsForm
+                    format={format}
+                    value={draft}
+                    onChange={setDraft}
+                    tournamentLocked
+                    purseNote={
+                      config.carryOver
+                        ? `Carried over: each team starts with the purse it had left plus a ${formatLakhs(config.carryOver.topUp)} top-up (set on the Carry-over tab).`
+                        : undefined
+                    }
+                  />
                   <button
                     type="button"
                     onClick={save}
