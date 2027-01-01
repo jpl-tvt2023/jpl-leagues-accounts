@@ -1,22 +1,24 @@
 /**
  * The auction room's feed and log: every closed lot of a session (sold or cancelled) with its
- * nomination, bids and result, plus the turn events a manager cares about (missed turns, automatic
- * nominations, sales undone or moved). The room fetches it when a sale or a penalty lands, not on
- * every bid — the open lot's bids come with the snapshot.
+ * nomination, bids, Right to Match moves and result, plus the turn events a manager cares about
+ * (missed turns, automatic nominations, RTM decisions that ran out of time, sales undone or moved).
+ * The room fetches it when a sale or a penalty lands, not on every bid — the open lot's bids come
+ * with the snapshot.
  */
 
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, cricketAuctionSessions, cricketAuctionLots, cricketAuctionBidLogs, cricketAuctionTurnEvents } from "@/lib/db";
 import { loadCricketLeague } from "../league";
 import { pickCurrent } from "./snapshot";
 
 /** Turn events that belong in the room's feed. */
-export const FEED_EVENTS = ["penalised", "skipped", "auto-nominated", "sale-undone", "sale-moved"] as const;
+export const FEED_EVENTS = ["penalised", "skipped", "auto-nominated", "rtm-timeout", "sale-undone", "sale-moved"] as const;
 
 export interface FeedLog {
   teamId: string;
   amount: number;
-  type: "nomination" | "bid" | "sold" | "cancelled";
+  /** rtm-*: the holder matched or let him go; the highest bidder made the final raise, or kept the price. */
+  type: "nomination" | "bid" | "sold" | "cancelled" | "rtm-match" | "rtm-pass" | "rtm-raise" | "rtm-keep";
   at: string;
 }
 
@@ -32,6 +34,8 @@ export interface FeedLot {
   /** The buyer (sold) or the last high bidder (cancelled). */
   teamId: string;
   price: number;
+  /** Bought with the Right to Match. */
+  viaRtm: boolean;
   nominatorTeamId: string;
   at: string;
   logs: FeedLog[];
@@ -86,7 +90,8 @@ export async function loadSessionFeed(leagueRef: string, sessionId?: string | nu
         .select()
         .from(cricketAuctionBidLogs)
         .where(inArray(cricketAuctionBidLogs.lotId, lots.map((l) => l.id)))
-        .orderBy(asc(cricketAuctionBidLogs.createdAt), asc(cricketAuctionBidLogs.amount))
+        // Whole-second times: moves in one second fall back to the amount, then the order written.
+        .orderBy(asc(cricketAuctionBidLogs.createdAt), asc(cricketAuctionBidLogs.amount), sql`rowid`)
     : [];
   const logsByLot = new Map<string, FeedLog[]>();
   for (const l of logs) {
@@ -104,6 +109,7 @@ export async function loadSessionFeed(leagueRef: string, sessionId?: string | nu
     status: l.status as FeedLot["status"],
     teamId: l.currentHighBidderId,
     price: l.currentHighBid,
+    viaRtm: l.status === "sold" && l.wonVia === "rtm",
     nominatorTeamId: l.nominatorTeamId,
     at: l.updatedAt.toISOString(),
     logs: logsByLot.get(l.id) ?? [],

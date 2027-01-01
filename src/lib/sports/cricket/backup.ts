@@ -12,8 +12,10 @@
  * import writes them), each team's carried purse, the league's top-up, and reserved teams. A
  * version 1 backup still restores, as a league with no carry-over.
  *
- * Version 3 adds RTM (Right to Match) rights from the carry-over's Released sheet. Every field it
- * adds is optional on restore; a version 1 or 2 backup predates RTM and restores with no rights.
+ * Version 3 adds RTM (Right to Match): the rights from the carry-over's Released sheet, each
+ * session's RTM settings, and each purchase's RTM record (won through RTM, the holder, whether it
+ * matched — what RTM cards are counted from). Every field it adds is optional on restore; a version
+ * 1 or 2 backup predates RTM and restores with no rights, RTM off and no cards used.
  */
 
 import * as XLSX from "xlsx";
@@ -40,6 +42,18 @@ import {
 import { generateId } from "@/lib/id";
 import { CricketAdminError, requireCricketLeague, settingsOf } from "./admin";
 import type { CricketLeagueSettings } from "./league-settings";
+import { rtmSettingsOf, RTM_DEFAULTS, type RtmSettings } from "./auction/session-options";
+
+/** A backed-up session's RTM settings that are there and the right type (older backups have none). */
+function definedRtm(s: CricketBackup["sessions"][number]): Partial<RtmSettings> {
+  const out: Partial<RtmSettings> = {};
+  if (typeof s.rtmCards === "number" && Number.isInteger(s.rtmCards) && s.rtmCards >= 0) out.rtmCards = s.rtmCards;
+  if (typeof s.rtmFinalRaise === "boolean") out.rtmFinalRaise = s.rtmFinalRaise;
+  if (typeof s.rtmSeconds === "number" && Number.isInteger(s.rtmSeconds) && s.rtmSeconds > 0) out.rtmSeconds = s.rtmSeconds;
+  if (typeof s.rtmRaiseSeconds === "number" && Number.isInteger(s.rtmRaiseSeconds) && s.rtmRaiseSeconds > 0) out.rtmRaiseSeconds = s.rtmRaiseSeconds;
+  if (s.rtmCardUse === "win" || s.rtmCardUse === "match") out.rtmCardUse = s.rtmCardUse;
+  return out;
+}
 
 export const BACKUP_VERSION = 3;
 
@@ -54,7 +68,17 @@ export interface CricketBackup {
   settings: CricketLeagueSettings;
   completedAt: string | null;
   teams: Array<{ id: string; name: string; purse: number; spent: number; penaltySlots: number; carriedPurse?: number | null }>;
-  squads: Array<{ teamId: string; playerCode: string; playerName: string; price: number; acquiredVia?: "auction" | "retained" }>;
+  squads: Array<{
+    teamId: string;
+    playerCode: string;
+    playerName: string;
+    price: number;
+    acquiredVia?: "auction" | "retained";
+    /** v3: the purchase's RTM record (absent: a plain sale). */
+    wonVia?: "bid" | "rtm";
+    rtmTeamId?: string | null;
+    rtmMatched?: boolean;
+  }>;
   /** v2: the league's carry-over (null when it wasn't carried over). */
   carryOver?: { topUp: number; carriedOverAt: string | null } | null;
   /** v2: teams kept for a person's email (carry-over). */
@@ -74,6 +98,12 @@ export interface CricketBackup {
     scheduledAt: string | null;
     startedAt: string | null;
     completedAt: string | null;
+    /** v3: RTM settings (absent: RTM off). */
+    rtmCards?: number;
+    rtmFinalRaise?: boolean;
+    rtmSeconds?: number;
+    rtmRaiseSeconds?: number;
+    rtmCardUse?: "win" | "match";
   }>;
 }
 
@@ -112,9 +142,13 @@ export async function buildBackup(leagueId: string): Promise<CricketBackup> {
         name: cricketPlayers.name,
         price: cricketSquadPlayers.price,
         acquiredVia: cricketSquadPlayers.acquiredVia,
+        wonVia: cricketAuctionLots.wonVia,
+        rtmTeamId: cricketAuctionLots.rtmTeamId,
+        rtmMatched: cricketAuctionLots.rtmMatched,
       })
       .from(cricketSquadPlayers)
       .innerJoin(cricketPlayers, eq(cricketPlayers.id, cricketSquadPlayers.playerId))
+      .leftJoin(cricketAuctionLots, eq(cricketAuctionLots.id, cricketSquadPlayers.lotId))
       .where(eq(cricketSquadPlayers.leagueId, lid)),
     db
       .select({ teamId: cricketFranchiseOwnership.teamId, code: cricketTeams.code, name: cricketTeams.name, price: cricketFranchiseOwnership.price })
@@ -138,7 +172,14 @@ export async function buildBackup(leagueId: string): Promise<CricketBackup> {
     settings: settingsOf(info),
     completedAt: info.config.completedAt ?? null,
     teams: teamRows,
-    squads: squads.map((s) => ({ teamId: s.teamId, playerCode: s.code, playerName: s.name, price: s.price, acquiredVia: s.acquiredVia })),
+    squads: squads.map((s) => ({
+      teamId: s.teamId,
+      playerCode: s.code,
+      playerName: s.name,
+      price: s.price,
+      acquiredVia: s.acquiredVia,
+      ...(s.rtmTeamId ? { wonVia: s.wonVia ?? "bid", rtmTeamId: s.rtmTeamId, rtmMatched: s.rtmMatched ?? false } : {}),
+    })),
     carryOver: info.config.carriedOverAt ? { topUp: info.config.carryOverTopUp, carriedOverAt: info.config.carriedOverAt } : null,
     reservations,
     rtmRights: rights.map((r) => ({ teamId: r.teamId, playerCode: r.code, playerName: r.name })),
@@ -155,6 +196,11 @@ export async function buildBackup(leagueId: string): Promise<CricketBackup> {
       scheduledAt: iso(s.scheduledAt),
       startedAt: iso(s.startedAt),
       completedAt: iso(s.completedAt),
+      rtmCards: s.rtmCards,
+      rtmFinalRaise: s.rtmFinalRaise,
+      rtmSeconds: s.rtmSeconds,
+      rtmRaiseSeconds: s.rtmRaiseSeconds,
+      rtmCardUse: s.rtmCardUse,
     })),
   };
 }
@@ -177,7 +223,14 @@ export async function backupZip(b: CricketBackup): Promise<ArrayBuffer> {
   zip.file(
     "squads.xlsx",
     sheet(
-      b.squads.map((s) => ({ team: teamName.get(s.teamId) ?? s.teamId, player: s.playerName, player_id: s.playerCode, price: s.price, acquired_via: s.acquiredVia ?? "auction" })),
+      b.squads.map((s) => ({
+        team: teamName.get(s.teamId) ?? s.teamId,
+        player: s.playerName,
+        player_id: s.playerCode,
+        price: s.price,
+        acquired_via: s.acquiredVia ?? "auction",
+        right_to_match: s.wonVia === "rtm" ? "won" : s.rtmMatched ? "matched, lost to the raise" : "",
+      })),
       "Squads",
     ),
   );
@@ -346,7 +399,8 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
       startedAt: date(s.startedAt),
       completedAt: date(s.completedAt),
       pausedAt: status === "paused" ? now : null,
-    } as const;
+      ...rtmSettingsOf({ ...RTM_DEFAULTS, ...definedRtm(s) }),
+    };
   });
   // Purchases need a session to hang off; a backup always has one, but be safe. Retained players
   // came with the team, not from a sale: they need no session (and making one would mark a freshly
@@ -360,6 +414,7 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
       sessionRows.push({
         id, leagueId: lid, type, status: "completed", ringOrder: "[]", currentNominatorIndex: 0, bidTimerSeconds: info.config.bidTimerSeconds,
         nominationTimeoutSeconds: info.config.nominationTimeoutSeconds, intermissionSeconds: 5, scheduledAt: null, startedAt: now, completedAt: now, pausedAt: null,
+        ...RTM_DEFAULTS,
       });
     }
   }
@@ -374,7 +429,12 @@ export async function restoreBackup(leagueId: string, raw: unknown): Promise<Res
     }
     const lotId = generateId();
     const sessionId = sessionIdByType.get("player")!;
-    lots.push({ id: lotId, leagueId: lid, sessionId, lotKind: "player", playerId, name: s.playerName, nominatorTeamId: s.teamId, openingPrice: s.price, currentHighBid: s.price, currentHighBidderId: s.teamId, status: "sold", expiresAt: now });
+    // The RTM record keeps the cards it used counted (a holder no longer in the league drops it).
+    const rtmTeamId = s.rtmTeamId && teamIds.has(s.rtmTeamId) ? s.rtmTeamId : null;
+    lots.push({
+      id: lotId, leagueId: lid, sessionId, lotKind: "player", playerId, name: s.playerName, nominatorTeamId: s.teamId, openingPrice: s.price, currentHighBid: s.price, currentHighBidderId: s.teamId, status: "sold", expiresAt: now,
+      wonVia: rtmTeamId && s.wonVia === "rtm" ? "rtm" : "bid", rtmTeamId, rtmMatched: !!rtmTeamId && s.rtmMatched === true,
+    });
     squadRows.push({ id: generateId(), leagueId: lid, teamId: s.teamId, playerId, price: s.price, sessionId, lotId });
   }
   for (const f of b.franchises) {

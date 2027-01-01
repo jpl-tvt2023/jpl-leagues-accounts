@@ -5,9 +5,11 @@
  *
  * Session order: the franchise session (when the league has one) must finish before the player
  * session starts. There are no mini-auctions — once the player session completes, squads are final.
+ * A player session may give every team RTM cards (Right to Match, see rtm.ts) in a league whose
+ * carry-over brought released players.
  */
 
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   db,
   teams,
@@ -21,6 +23,7 @@ import {
   cricketTeamState,
   cricketTeamPenalties,
   cricketLeagueConfig,
+  cricketRtmRights,
   type CricketAuctionSession,
 } from "@/lib/db";
 import { generateId } from "@/lib/id";
@@ -29,6 +32,8 @@ import { playersStillNeeded } from "./rules";
 import { checkFranchisePurchase, checkPlayerPurchase, cheapestUnsoldBase, franchiseOpening, loadAuctionData } from "./data";
 import { getOpenLot, getSession, logTurnEvent, parseIdList, type ActionResult } from "./engine";
 import { orderForStart, planSetNominator } from "./turns";
+import { rtmOn } from "./rtm";
+import { parseRtmSettings, parseTimerSettings, rtmSettingsOf, RTM_DEFAULTS } from "./session-options";
 import { saveSnapshot } from "../backup";
 import { openingPurseSql } from "../admin";
 
@@ -59,16 +64,28 @@ function shuffle<T>(items: T[]): T[] {
 
 // ─── Sessions ────────────────────────────────────────────────────────────────
 
+/** How many players in the league carry a Right to Match (from the carry-over's Released sheet). */
+export async function rtmRightsCount(leagueId: string): Promise<number> {
+  const [row] = await db.select({ n: count() }).from(cricketRtmRights).where(eq(cricketRtmRights.leagueId, leagueId));
+  return row?.n ?? 0;
+}
+
+/**
+ * Create a session. `rtm` holds the request's RTM settings (rtmCards, rtmFinalRaise, rtmSeconds,
+ * rtmRaiseSeconds, rtmCardUse); those it leaves out take the defaults, with RTM off.
+ */
 export async function createSession(
   leagueId: string,
   type: "franchise" | "player",
-  opts: { scheduledAt?: Date | null; bidTimerSeconds?: number; nominationTimeoutSeconds?: number; intermissionSeconds?: number },
+  opts: { scheduledAt?: Date | null; bidTimerSeconds?: number; nominationTimeoutSeconds?: number; intermissionSeconds?: number; rtm?: Record<string, unknown> },
 ): Promise<ActionResult<{ sessionId: string }>> {
   const info = await loadCricketLeague(leagueId);
   if (!info) return fail(404, "Not a cricket league");
   if (type === "franchise" && !info.config.franchiseAuctionEnabled) return fail(400, "This league has no franchise auction");
   const existing = await leagueSessions(info.league.id);
   if (existing.some((s) => s.type === type)) return fail(409, `There is already a ${type} auction session`);
+  const rtm = parseRtmSettings(opts.rtm ?? {}, { type, round: 1, rightsCount: await rtmRightsCount(info.league.id), base: RTM_DEFAULTS });
+  if (!rtm.ok) return fail(400, rtm.error);
   const sessionId = generateId();
   await db.batch([
     db.insert(cricketAuctionSessions).values({
@@ -79,10 +96,33 @@ export async function createSession(
       bidTimerSeconds: opts.bidTimerSeconds ?? info.config.bidTimerSeconds,
       nominationTimeoutSeconds: opts.nominationTimeoutSeconds ?? info.config.nominationTimeoutSeconds,
       ...(opts.intermissionSeconds !== undefined ? { intermissionSeconds: opts.intermissionSeconds } : {}),
+      ...rtm.value,
     }),
     bumpStateVersion(info.league.id),
   ]);
   return { ok: true, sessionId };
+}
+
+/**
+ * Edit a session that hasn't started: its timers and RTM settings (fields the request leaves out
+ * keep their values). A compare-and-swap on "pending", so an edit never lands on a running session.
+ */
+export async function updatePendingSession(leagueId: string, sessionId: string, body: Record<string, unknown>): Promise<ActionResult> {
+  const s = await sessionInLeague(leagueId, sessionId);
+  if (!s) return fail(404, "Session not found");
+  if (s.status !== "pending") return fail(400, "Only a session that hasn't started can be edited");
+  const timers = parseTimerSettings(body, { bidTimerSeconds: s.bidTimerSeconds, nominationTimeoutSeconds: s.nominationTimeoutSeconds, intermissionSeconds: s.intermissionSeconds });
+  if (!timers.ok) return fail(400, timers.error);
+  const rtm = parseRtmSettings(body, { type: s.type, round: 1, rightsCount: await rtmRightsCount(leagueId), base: rtmSettingsOf(s) });
+  if (!rtm.ok) return fail(400, rtm.error);
+  const res = await db
+    .update(cricketAuctionSessions)
+    .set({ ...timers.value, ...rtm.value })
+    .where(and(eq(cricketAuctionSessions.id, sessionId), eq(cricketAuctionSessions.status, "pending")));
+  if (res.rowsAffected === 0) return fail(400, "Only a session that hasn't started can be edited");
+  await bumpStateVersion(leagueId);
+  await logTurnEvent({ sessionId, leagueId, event: "settings-updated", actor: "admin", detail: { ...timers.value, ...rtm.value } });
+  return { ok: true };
 }
 
 export async function scheduleSession(leagueId: string, sessionId: string, scheduledAt: Date | null): Promise<ActionResult> {
@@ -227,9 +267,10 @@ export async function deletePendingSession(leagueId: string, sessionId: string):
 export async function cancelOpenLot(leagueId: string, sessionId: string): Promise<ActionResult> {
   const lot = await getOpenLot(sessionId);
   if (!lot || lot.leagueId !== leagueId) return fail(400, "No lot is open");
+  // Also mid-RTM: the decision is dropped with the lot (it never sold, so no card is used).
   const res = await db
     .update(cricketAuctionLots)
-    .set({ status: "cancelled", updatedAt: new Date() })
+    .set({ status: "cancelled", rtmPhase: null, updatedAt: new Date() })
     .where(and(eq(cricketAuctionLots.id, lot.id), eq(cricketAuctionLots.status, "open")));
   if (res.rowsAffected === 0) return fail(409, "The lot just closed");
   await db.insert(cricketAuctionBidLogs).values({ id: generateId(), lotId: lot.id, teamId: lot.nominatorTeamId, amount: lot.currentHighBid, type: "cancelled" });
@@ -279,7 +320,8 @@ export async function undoSale(leagueId: string, lotId: string): Promise<ActionR
  * Move a sale to another team — the fix for a lot that went to the wrong team — at the same price or
  * a new one. The old owner is refunded and the new one charged, and the new owner must be able to
  * take it exactly as if buying it (squad rules, one franchise each, reserve rule). The lot is
- * rewritten to the new buyer and price, so the sales feed and a later undo follow the move.
+ * rewritten to the new buyer and price, so the sales feed and a later undo follow the move; a move
+ * is a plain sale, so an RTM card the lot used is given back.
  */
 export async function transferSale(leagueId: string, lotId: string, toTeamId: string, newPrice?: number): Promise<ActionResult> {
   const [lot] = await db.select().from(cricketAuctionLots).where(and(eq(cricketAuctionLots.id, lotId), eq(cricketAuctionLots.leagueId, leagueId))).limit(1);
@@ -312,7 +354,7 @@ export async function transferSale(leagueId: string, lotId: string, toTeamId: st
     // Only if the sale is still as read: a concurrent undo or move wins.
     const res = await tx
       .update(cricketAuctionLots)
-      .set({ currentHighBidderId: toTeamId, currentHighBid: price, updatedAt: now })
+      .set({ currentHighBidderId: toTeamId, currentHighBid: price, wonVia: "bid", rtmMatched: false, updatedAt: now })
       .where(and(eq(cricketAuctionLots.id, lot.id), eq(cricketAuctionLots.status, "sold"), eq(cricketAuctionLots.currentHighBidderId, from), eq(cricketAuctionLots.currentHighBid, lot.currentHighBid)));
     if (res.rowsAffected === 0) return false;
     if (lot.lotKind === "player") {
@@ -448,7 +490,10 @@ export async function resetAuction(leagueId: string): Promise<ActionResult> {
 
 // ─── Team actions ────────────────────────────────────────────────────────────
 
-/** Clear one penalty slot for the league's redeem price, while the player auction is still on. */
+/**
+ * Clear one penalty slot for the league's redeem price, while the player auction is still on — but
+ * not while the team leads the open lot or holds its player's Right to Match: the money is promised.
+ */
 export async function redeemPenalty(leagueId: string, teamId: string): Promise<ActionResult<{ price: number }>> {
   const data = await loadAuctionData(leagueId);
   if (!data) return fail(404, "Not a cricket league");
@@ -457,6 +502,13 @@ export async function redeemPenalty(leagueId: string, teamId: string): Promise<A
   if (team.penaltySlots <= 0) return fail(400, "You have no penalty slots");
   const sessions = await leagueSessions(data.info.league.id);
   if (sessions.some((s) => s.type === "player" && s.status === "completed")) return fail(409, "The player auction is over");
+  const running = sessions.find((s) => s.status === "active" || s.status === "paused");
+  const lot = running ? await getOpenLot(running.id) : null;
+  if (lot) {
+    if (lot.currentHighBidderId === teamId) return fail(409, `You're the highest bidder on ${lot.name} — redeem once the lot closes`);
+    const holder = lot.rtmTeamId ?? (running && rtmOn(running) && lot.playerId != null ? (data.rtmHolder.get(lot.playerId) ?? null) : null);
+    if (holder === teamId) return fail(409, `You hold the Right to Match on ${lot.name} — redeem once the lot closes`);
+  }
   const price = data.info.config.penaltyRedeemPrice;
   // Redeeming gives the slot back, so the reserve is for the squad target after it.
   const reserve = playersStillNeeded(team.squad, data.info.config.squadRules, team.penaltySlots - 1) * cheapestUnsoldBase(data);
@@ -599,6 +651,7 @@ export async function recentSales(leagueId: string, limit = 30) {
       cricketTeamId: cricketAuctionLots.cricketTeamId,
       teamId: cricketAuctionLots.currentHighBidderId,
       price: cricketAuctionLots.currentHighBid,
+      wonVia: cricketAuctionLots.wonVia,
       at: cricketAuctionLots.updatedAt,
     })
     .from(cricketAuctionLots)

@@ -29,6 +29,7 @@ const feed: SessionFeed = {
       status: "sold",
       teamId: "b",
       price: 1950,
+      viaRtm: false,
       nominatorTeamId: "a",
       at: iso(30),
       logs: [
@@ -64,6 +65,59 @@ test("feed: the open lot's bids come first, as they happen", () => {
   } as unknown as SnapshotLot;
   const entries = buildCricketFeed(feed, lot, words);
   assert.deepEqual(entries.slice(0, 2).map((e) => e.text), ["Afshaan bid ₹25 L on MS Dhoni", "Rahul nominated MS Dhoni at ₹20 L"]);
+});
+
+test("feed: a Right to Match sale says so, and its moves read in order — a raise, then the holder matching again", () => {
+  const rtmFeed: SessionFeed = {
+    sessionId: "S",
+    lots: [
+      {
+        id: "L3",
+        lotNumber: 2,
+        kind: "player",
+        name: "Jasprit Bumrah",
+        playerId: 9,
+        cricketTeamId: null,
+        status: "sold",
+        teamId: "a",
+        price: 600,
+        viaRtm: true,
+        nominatorTeamId: "b",
+        at: iso(40),
+        logs: [
+          { teamId: "b", amount: 200, type: "nomination", at: iso(0) },
+          { teamId: "b", amount: 500, type: "bid", at: iso(5) },
+          { teamId: "a", amount: 500, type: "rtm-match", at: iso(20) },
+          { teamId: "b", amount: 600, type: "rtm-raise", at: iso(30) },
+          { teamId: "a", amount: 600, type: "rtm-match", at: iso(30) },
+          { teamId: "a", amount: 600, type: "sold", at: iso(30) },
+        ],
+      },
+    ],
+    events: [{ id: "E2", event: "rtm-timeout", teamId: "a", at: iso(50), detail: { name: "Rashid Khan", phase: "offer" } }],
+  };
+  const entries = buildCricketFeed(rtmFeed, null, words);
+  assert.deepEqual(entries.map((e) => e.text), ["Afshaan ran out of time to use the Right to Match on Rashid Khan", "SOLD: Jasprit Bumrah → Afshaan for ₹600 L (Right to Match)"]);
+  assert.deepEqual(entries[1].children?.map((c) => c.text), [
+    "Rahul nominated at ₹200 L",
+    "Rahul bid ₹500 L",
+    "Afshaan used the Right to Match at ₹500 L",
+    "Rahul made the final raise to ₹600 L",
+    "Afshaan matched the final raise at ₹600 L",
+  ]);
+
+  // Live, on the open lot: the holder lets him go, or the bidder keeps the price.
+  const live = (history: Array<{ teamId: string; amount: number; type: string }>) =>
+    buildCricketFeed(null, { id: "L4", name: "Rashid Khan", history: history.map((h, i) => ({ ...h, at: iso(60 + i) })) } as unknown as SnapshotLot, words).map((e) => e.text);
+  assert.deepEqual(live([{ teamId: "a", amount: 300, type: "rtm-pass" }]), ["Afshaan let Rashid Khan go — no Right to Match"]);
+  assert.deepEqual(live([{ teamId: "a", amount: 300, type: "rtm-match" }, { teamId: "b", amount: 300, type: "rtm-keep" }]), [
+    "Rahul made no final raise on Rashid Khan",
+    "Afshaan used the Right to Match on Rashid Khan at ₹300 L",
+  ]);
+  assert.deepEqual(live([{ teamId: "b", amount: 400, type: "rtm-raise" }, { teamId: "a", amount: 400, type: "rtm-pass" }]), [
+    "Afshaan didn't match the final raise on Rashid Khan",
+    "Rahul made the final raise on Rashid Khan to ₹400 L",
+  ]);
 });
 
 test("final results: players per team with prices and purse left; or the franchise each team bought", () => {

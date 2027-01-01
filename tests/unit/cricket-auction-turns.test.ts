@@ -50,7 +50,7 @@ test("order for start: no plan, or a plan that no longer matches the teams, is d
 });
 
 const at = (s: number) => new Date(Date.UTC(2026, 9, 17, 12, 0, s));
-const sale = (s: number): OutcomeSale => ({ lotId: "L1", kind: "player", name: "Virat Kohli", playerId: 7, cricketTeamId: null, teamId: "b", price: 1950, at: at(s), lotNumber: 4 });
+const sale = (s: number, viaRtm = false): OutcomeSale => ({ lotId: "L1", kind: "player", name: "Virat Kohli", playerId: 7, cricketTeamId: null, teamId: "b", price: 1950, at: at(s), lotNumber: 4, viaRtm });
 
 test("pause outcome: a nomination followed by its sale is SOLD", () => {
   assert.deepEqual(pickPauseOutcome({ lastEvent: { event: "nominated", teamId: "a", at: at(0) }, lastSale: sale(25) }), {
@@ -63,8 +63,12 @@ test("pause outcome: a nomination followed by its sale is SOLD", () => {
     teamId: "b",
     price: 1950,
     lotNumber: 4,
+    viaRtm: false,
   });
   assert.equal(pickPauseOutcome({ lastEvent: { event: "auto-nominated", teamId: "a", at: at(0) }, lastSale: sale(0) })?.type, "sold");
+  // Bought with the Right to Match: the SOLD moment says so.
+  const rtm = pickPauseOutcome({ lastEvent: { event: "nominated", teamId: "a", at: at(0) }, lastSale: sale(25, true) });
+  assert.equal(rtm?.type === "sold" && rtm.viaRtm, true);
 });
 
 test("pause outcome: a missed turn is itself the outcome; a sale from before the nomination is not", () => {

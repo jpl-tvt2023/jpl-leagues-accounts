@@ -1,8 +1,9 @@
 /**
  * What the cricket auction engine needs to decide anything: the player pool and franchises (cached
- * per tournament data version), and the league's live state — who owns what, purses, penalties.
- * Plus the eligibility questions built on it: can this team nominate, may it add this player, what
- * is the most it may bid.
+ * per tournament data version), and the league's live state — who owns what, purses, penalties,
+ * who holds each player's Right to Match and the sales that used RTM cards. Plus the eligibility
+ * questions built on it: can this team nominate, may it add this player, what is the most it may
+ * bid, how many RTM cards it has left.
  */
 
 import { eq } from "drizzle-orm";
@@ -13,6 +14,8 @@ import {
   cricketSquadPlayers,
   cricketFranchiseOwnership,
   cricketTeamState,
+  cricketAuctionLots,
+  cricketRtmRights,
   teams,
   type CricketRole,
 } from "@/lib/db";
@@ -26,6 +29,7 @@ import {
   type PlayerTraits,
   type SquadState,
 } from "./rules";
+import { rtmCardsLeft, rtmCardsUsed, type RtmCardUse, type RtmLotRecord } from "./rtm";
 
 export interface PoolPlayer extends PlayerTraits {
   id: number;
@@ -96,29 +100,47 @@ export interface AuctionData {
   franchiseOwner: Map<number, string>;
   /** Prices paid for franchises so far (the rising floor's input). */
   franchisePrices: number[];
+  /** playerId → the team holding his Right to Match (it released him last season). */
+  rtmHolder: Map<number, string>;
+  /** Players bought where RTM came into it: what RTM cards are counted from. */
+  rtmLots: RtmLotRecord[];
 }
 
 export async function loadAuctionData(leagueId: string): Promise<AuctionData | null> {
   const info = await loadCricketLeague(leagueId);
   if (!info) return null;
   const lid = info.league.id;
-  const [pool, teamRows, squads, franchises] = await Promise.all([
+  const [pool, teamRows, squads, franchises, rights] = await Promise.all([
     loadPool(info.tournament.id, info.tournament.dataVersion),
     db
       .select({ id: teams.id, name: teams.name, purse: cricketTeamState.purse, spent: cricketTeamState.spent, penaltySlots: cricketTeamState.penaltySlots })
       .from(teams)
       .innerJoin(cricketTeamState, eq(cricketTeamState.teamId, teams.id))
       .where(eq(teams.leagueId, lid)),
-    db.select({ teamId: cricketSquadPlayers.teamId, playerId: cricketSquadPlayers.playerId }).from(cricketSquadPlayers).where(eq(cricketSquadPlayers.leagueId, lid)),
+    // Each purchase with its lot's RTM record (retained players have no lot).
+    db
+      .select({
+        teamId: cricketSquadPlayers.teamId,
+        playerId: cricketSquadPlayers.playerId,
+        wonVia: cricketAuctionLots.wonVia,
+        rtmTeamId: cricketAuctionLots.rtmTeamId,
+        rtmMatched: cricketAuctionLots.rtmMatched,
+      })
+      .from(cricketSquadPlayers)
+      .leftJoin(cricketAuctionLots, eq(cricketAuctionLots.id, cricketSquadPlayers.lotId))
+      .where(eq(cricketSquadPlayers.leagueId, lid)),
     db
       .select({ teamId: cricketFranchiseOwnership.teamId, cricketTeamId: cricketFranchiseOwnership.cricketTeamId, price: cricketFranchiseOwnership.price })
       .from(cricketFranchiseOwnership)
       .where(eq(cricketFranchiseOwnership.leagueId, lid)),
+    db.select({ teamId: cricketRtmRights.teamId, playerId: cricketRtmRights.playerId }).from(cricketRtmRights).where(eq(cricketRtmRights.leagueId, lid)),
   ]);
   const squadTraits = new Map<string, PlayerTraits[]>();
   const playerOwner = new Map<number, string>();
+  const rtmLots: RtmLotRecord[] = [];
   for (const s of squads) {
     playerOwner.set(s.playerId, s.teamId);
+    if (s.rtmTeamId) rtmLots.push({ winnerTeamId: s.teamId, wonVia: s.wonVia ?? "bid", rtmTeamId: s.rtmTeamId, rtmMatched: s.rtmMatched ?? false });
     const p = pool.players.get(s.playerId);
     if (!p) continue;
     const list = squadTraits.get(s.teamId) ?? [];
@@ -146,7 +168,14 @@ export async function loadAuctionData(leagueId: string): Promise<AuctionData | n
     playerOwner,
     franchiseOwner: new Map(franchises.map((f) => [f.cricketTeamId, f.teamId])),
     franchisePrices: franchises.map((f) => f.price),
+    rtmHolder: new Map(rights.map((r) => [r.playerId, r.teamId])),
+    rtmLots,
   };
+}
+
+/** RTM cards `teamId` has left under a session's settings. */
+export function rtmCardsLeftFor(data: AuctionData, session: { rtmCards: number; rtmCardUse: RtmCardUse }, teamId: string): number {
+  return rtmCardsLeft(session.rtmCards, rtmCardsUsed(data.rtmLots, teamId, session.rtmCardUse));
 }
 
 /** Cheapest base price among players nobody owns (optionally ignoring one); 0 if none are left. */

@@ -102,7 +102,9 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
 |---|---|
 | `rules.ts` | Pure: bid ladder, rising floor, squad checks, reserve rule |
 | `data.ts` | Loads the pool (cached per data version) and league state; eligibility checks |
-| `engine.ts` | Turns, lots, bids, sales, timeouts, `tick` |
+| `engine.ts` | Turns, lots, bids, sales (`sellLot`), RTM moves, timeouts, `tick` |
+| `rtm.ts` | Pure: RTM (Right to Match) — when it's offered, each phase's move, cards counted |
+| `session-options.ts` | Pure: a session's own settings (RTM, and timers on an edit) checked |
 | `actions.ts` | Sessions, corrections, reset, redemption, wishlists, simulator |
 | `snapshot.ts` | The room's state as one JSON payload |
 
@@ -131,17 +133,59 @@ auction session exists. Money is **lakhs** everywhere (`formatLakhs`: 200 → "�
   auction ends. A penalty slot **lowers the squad target** when it pushes the cap below the minimum
   (`squadTarget` in `rules.ts`): an "exactly 15" squad with one open penalty is complete at 14, so
   the reserve rule and the short-squad check on completing both use the smaller number.
+- **RTM (Right to Match, IPL 2025 style).** In a player session with RTM cards, when bidding on a
+  player ends, the team that released him last season (its **RTM right**, from the carry-over's
+  Released sheet) may use a card to match the winning bid. Settings, per session, at create or with
+  `update` until the start (`session-options.ts`): **cards** per team (0–25, 0 = off, the same for
+  every team), the **final raise** (on by default), the **RTM decision time** and the **final-raise
+  time** (5–120 s each, 20 s by default), and when a **card counts as used** — when the team gets the
+  player (`win`, the default) or as soon as it says Match (`match`). Cards need a player session in a
+  league with at least one right; a franchise session never has RTM.
+  - *The offer.* It is offered when the holder doesn't already lead (it simply wins him, no card
+    used), has a card left and could pay the price and still complete its squad; otherwise the lot
+    sells as usual and a `rtm-not-offered` turn event says why (`no-cards`, `cant-afford`).
+  - *The phases* (`rtmStep` in `rtm.ts`; H the holder, B the highest bidder, P the price). The lot stays
+    `open` and moves through `rtm_phase`, each phase's deadline in `expires_at`:
+
+    | Phase | Who | Action | Result |
+    |---|---|---|---|
+    | offer | H | Let go (`pass`), or time runs out | sold to B at P |
+    | offer | H | `match` | final raise on: the raise phase; off: sold to H at P |
+    | raise | B | `keep` (no raise), or time runs out | sold to H at P (to B if H can no longer pay) |
+    | raise | B | `raise` R — whole lakhs, at least the next ladder step, at most B's max | H can pay R: the rematch; otherwise sold to B at R at once |
+    | rematch | H | `match` | sold to H at R |
+    | rematch | H | `pass`, or time runs out | sold to B at R |
+
+    A buyer who can't pay voids the lot (cancelled; the turn moves on). A sale through RTM has
+    `won_via = 'rtm'`; `rtm_team_id` and `rtm_matched` record the holder and its Match.
+  - *Deciding.* Teams decide with `POST /api/cricket/auction/rtm { league, lotId, decision, amount? }`;
+    the host can decide for whichever team the lot waits on (admin action `rtm`). A decision is sold
+    in the same request. While the auction is paused the decision waits (resume moves the deadline
+    on, as for bids). No bids land once the offer is made.
+  - *Cards* are counted from sold lots, never stored (`rtmCardsUsed`): with `win`, the players a team
+    got through RTM; with `match`, every sold lot where it said Match. Undoing or moving a sale
+    therefore gives the card back (a move is a plain sale: `won_via = 'bid'`, `rtm_matched = 0`).
+  - *The room* gets `current.rtm` (the settings), each team's `rtmCardsLeft`, `rtmRights` (who holds
+    each player's right), the open lot's `rtm` (holder, its cards left, phase, whether it can match,
+    the smallest raise), `viaRtm` on sales and the SOLD moment, and the moves in the lot's history
+    and the feed ("used the Right to Match", "made the final raise", "(Right to Match)").
+  - A team can't redeem a penalty slot while it leads the open lot or holds its player's right: the
+    money is promised.
 - **No franchises.** In a league without a franchise auction (every Simple league) the session is
   just "Auction" (`sessionLabel`), the snapshot's `franchises` list is empty, and the pages, the
   console tabs and the help page leave franchises and synergy out.
 - **Concurrency.** Every connected room's SSE stream (`/api/cricket/auction/stream`) runs `tick` every
   2s, as do state reads. Like the FPL engine, every turn move is a compare-and-swap on the state the
   caller saw, and "lot sold + purchase + purse + pause" and "claim window + open lot" each commit in one
-  transaction. Bids are a CAS on the current high bid. Advancing the clock from a state read is
+  transaction. Bids are a CAS on the current high bid (and on bidding not being over: `rtm_phase IS
+  NULL`). Every RTM move — a decision, or a phase running out — is one CAS on the lot exactly as read
+  (open, the same phase, bid and bidder; a timeout also past its deadline and grace, a decision
+  within them), so exactly one lands. Every sale goes through `sellLot`, whose purse update is guarded
+  (`purse >= price`): a purse that can't pay cancels the lot instead of overdrawing. Advancing the clock from a state read is
   best-effort: if it collides with another write, the read still returns the snapshot. A 12-poller
   soak (`tests/league-types/cricket-auction-soak.spec.ts`, opt-in with `SOAK=1`, run on its own)
   checks turns follow the ring exactly.
-- **Corrections.** Cancel the open lot (same team nominates again), undo a sale (refund; unsold again),
+- **Corrections.** Cancel the open lot (same team nominates again; also mid-RTM, which uses no card), undo a sale (refund; unsold again),
   move a sale to another team (at the same or a new price: the old owner is refunded, the new one is
   charged and must be able to take it exactly as if buying — squad rules, one franchise each, reserve
   rule; not while a lot is open), give a team a make-up turn, reset the whole auction. Undo and move
@@ -182,8 +226,10 @@ are restored with no lot and no session, and a synthetic completed player sessio
 *bought* players — so a backup taken after an import but before the auction restores with the
 auction still to run. Version 1 backups still restore, as a league with no carry-over.
 Backups are **version 3** since RTM: they add the league's RTM rights (`rtmRights`, by player code;
-`rtm-rights.xlsx` in the zip when there are any). Every field v3 adds is optional on restore; a
-version 1 or 2 backup predates RTM and restores with no rights.
+`rtm-rights.xlsx` in the zip when there are any), each session's RTM settings, and each purchase's
+RTM record (`wonVia`, `rtmTeamId`, `rtmMatched` — what cards are counted from; the squads sheet
+gains a `right_to_match` column). Every field v3 adds is optional on restore; a version 1 or 2
+backup predates RTM and restores with no rights, RTM off and no cards used.
 
 ## Carry-over (a league moved in mid-cycle)
 

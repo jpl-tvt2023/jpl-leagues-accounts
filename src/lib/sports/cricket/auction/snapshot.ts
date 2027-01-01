@@ -2,28 +2,60 @@
  * The auction room's state as one JSON snapshot: sessions, the current session's turn and open lot
  * (with its bids so far), each team's purse, squad make-up and how much it may bid on the lot,
  * franchises with their current opening price, recent sales, and — during the pause after a turn —
- * what that turn came to. The SSE stream sends it whenever it changes; the room renders only this.
+ * what that turn came to. With RTM on: the settings, who holds each player's Right to Match, each
+ * team's cards left, and the open lot's RTM state. The SSE stream sends it whenever it changes; the
+ * room renders only this.
  */
 
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
-import { db, cricketAuctionSessions, cricketAuctionLots, cricketAuctionBidLogs, cricketAuctionTurnEvents, type CricketRole } from "@/lib/db";
+import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { db, cricketAuctionSessions, cricketAuctionLots, cricketAuctionBidLogs, cricketAuctionTurnEvents, type CricketAuctionSession, type CricketRole } from "@/lib/db";
 import { nextMinBid, squadCap } from "./rules";
-import { checkFranchisePurchase, checkPlayerPurchase, franchiseOpening, loadAuctionData, maxBidFor } from "./data";
+import { checkFranchisePurchase, checkPlayerPurchase, franchiseOpening, loadAuctionData, maxBidFor, rtmCardsLeftFor } from "./data";
 import { getOpenLot, parseIdList } from "./engine";
 import { orderForStart } from "./turns";
 import { recentSales } from "./actions";
 import { pickPauseOutcome, TURN_OUTCOME_EVENTS, type PauseOutcome } from "./outcome";
+import { rtmOn, type RtmCardUse, type RtmPhase } from "./rtm";
 
 export type { PauseOutcome } from "./outcome";
 
 /** Bids shown with the open lot (the newest win if a lot ever had more). */
 const LOT_HISTORY_LIMIT = 60;
 
+/** The lot's log lines shown live: the nomination, bids, and Right to Match moves. */
+export const LOT_HISTORY_TYPES = ["nomination", "bid", "rtm-match", "rtm-pass", "rtm-raise", "rtm-keep"] as const;
+
 export interface LotBid {
   teamId: string;
   amount: number;
-  type: "nomination" | "bid";
+  /** rtm-match / rtm-pass: the holder matched or let him go; rtm-raise / rtm-keep: the final raise, or none. */
+  type: (typeof LOT_HISTORY_TYPES)[number];
   at: string;
+}
+
+/** The open lot's Right to Match, when its player has a holder and the session has RTM on. */
+export interface SnapshotLotRtm {
+  holderTeamId: string;
+  holderCardsLeft: number;
+  /** Null while bidding; then offer → raise → rematch, each until the lot's `expiresAt`. */
+  phase: RtmPhase | null;
+  /** The holder could pay the current price (and so match it). */
+  holderCanMatch: boolean;
+  /** The smallest final raise. */
+  raiseMin: number;
+}
+
+/** A session's RTM settings; null when it has no RTM. */
+export interface SnapshotRtmSettings {
+  cards: number;
+  finalRaise: boolean;
+  seconds: number;
+  raiseSeconds: number;
+  cardUse: RtmCardUse;
+}
+
+function rtmSettings(s: CricketAuctionSession): SnapshotRtmSettings | null {
+  return rtmOn(s) ? { cards: s.rtmCards, finalRaise: s.rtmFinalRaise, seconds: s.rtmSeconds, raiseSeconds: s.rtmRaiseSeconds, cardUse: s.rtmCardUse } : null;
 }
 
 export interface SnapshotLot {
@@ -39,8 +71,9 @@ export interface SnapshotLot {
   expiresAt: string;
   nextMinBid: number;
   lotNumber: number;
-  /** The nomination and every bid so far, oldest first. */
+  /** The nomination, every bid and RTM move so far, oldest first. */
   history: LotBid[];
+  rtm: SnapshotLotRtm | null;
 }
 
 export interface AuctionSnapshot {
@@ -59,6 +92,10 @@ export interface AuctionSnapshot {
     ring: string[];
     /** Pending with an order the admin set (Start will use it). */
     orderPlanned: boolean;
+    bidTimerSeconds: number;
+    nominationTimeoutSeconds: number;
+    intermissionSeconds: number;
+    rtm: SnapshotRtmSettings | null;
   }>;
   current: null | {
     sessionId: string;
@@ -83,6 +120,8 @@ export interface AuctionSnapshot {
     /** Set while paused; countdowns freeze at this moment (deadlines move on when it resumes). */
     pausedAt: string | null;
     soldCount: number;
+    /** RTM settings; null when this session has no RTM. */
+    rtm: SnapshotRtmSettings | null;
     lot: SnapshotLot | null;
     /** During the pause after a turn: what that turn came to (a sale, or a missed turn). */
     lastOutcome: PauseOutcome | null;
@@ -102,11 +141,15 @@ export interface AuctionSnapshot {
     overseas: number;
     /** Most this team may bid on the open lot (or on a new nomination); 0 when it can't. */
     maxBid: number;
-    /** May bid on the open lot right now. */
+    /** May bid on the open lot right now (never while its Right to Match is being decided). */
     canBid: boolean;
+    /** RTM cards left in the current session (0 without RTM). */
+    rtmCardsLeft: number;
   }>;
+  /** With RTM on in the current session: each released player's holder. */
+  rtmRights: Array<{ playerId: number; teamId: string }>;
   franchises: Array<{ id: number; code: string; name: string; basePrice: number; openingPrice: number; ownerTeamId: string | null }>;
-  sales: Array<{ lotId: string; kind: "player" | "franchise"; name: string; teamId: string; price: number; at: string }>;
+  sales: Array<{ lotId: string; kind: "player" | "franchise"; name: string; teamId: string; price: number; at: string; viaRtm: boolean }>;
 }
 
 /** The session the room should show: a running one, else the next to run, else the last finished. */
@@ -145,6 +188,17 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
   const [history, lastOutcome] = await Promise.all([lot ? lotHistory(lot.id) : Promise.resolve([]), current?.intermissionUntil ? pauseOutcome(current.id, sales) : Promise.resolve(null)]);
 
   const franchiseEnabled = data.info.config.franchiseAuctionEnabled;
+  const rtm = current ? rtmSettings(current) : null;
+  const cardsLeft = (teamId: string) => (current && rtm ? rtmCardsLeftFor(data, current, teamId) : 0);
+  // The open lot's holder: the team it was offered to once in play, else the player's holder.
+  const holder =
+    lot && current
+      ? lot.rtmPhase && lot.rtmTeamId
+        ? lot.rtmTeamId
+        : rtm && lot.lotKind === "player" && lot.playerId != null
+          ? (data.rtmHolder.get(lot.playerId) ?? null)
+          : null
+      : null;
   return {
     serverTime: new Date().toISOString(),
     leagueId: lid,
@@ -160,6 +214,10 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
         completedAt: s.completedAt?.toISOString() ?? null,
         ring: sessionRing,
         orderPlanned: s.status === "pending" && sessionRing.length > 0,
+        bidTimerSeconds: s.bidTimerSeconds,
+        nominationTimeoutSeconds: s.nominationTimeoutSeconds,
+        intermissionSeconds: s.intermissionSeconds,
+        rtm: rtmSettings(s),
       };
     }),
     current: current && {
@@ -180,6 +238,7 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
       scheduledAt: current.scheduledAt?.toISOString() ?? null,
       pausedAt: current.pausedAt?.toISOString() ?? null,
       soldCount: sold.n,
+      rtm,
       lastOutcome,
       lot: lot && {
         id: lot.id,
@@ -195,6 +254,15 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
         nextMinBid: nextMinBid(lot.currentHighBid),
         lotNumber: sold.n + 1,
         history,
+        rtm: holder
+          ? {
+              holderTeamId: holder,
+              holderCardsLeft: cardsLeft(holder),
+              phase: lot.rtmPhase,
+              holderCanMatch: lot.playerId != null && checkPlayerPurchase(data, holder, lot.playerId, lot.currentHighBid).ok,
+              raiseMin: nextMinBid(lot.currentHighBid),
+            }
+          : null,
       },
     },
     teams: [...data.teams.values()]
@@ -204,6 +272,7 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
         const min = lot ? nextMinBid(lot.currentHighBid) : 0;
         const canBid =
           !!lot &&
+          !lot.rtmPhase &&
           lot.currentHighBidderId !== t.id &&
           (lot.lotKind === "player" ? checkPlayerPurchase(data, t.id, lot.playerId!, min).ok : checkFranchisePurchase(data, t.id, lot.cricketTeamId!, min).ok);
         return {
@@ -220,23 +289,28 @@ export async function buildAuctionSnapshot(leagueId: string): Promise<AuctionSna
           overseas: t.squad.overseas,
           maxBid,
           canBid,
+          rtmCardsLeft: cardsLeft(t.id),
         };
       })
       .sort((a, b) => ring.indexOf(a.id) - ring.indexOf(b.id) || a.name.localeCompare(b.name)),
     franchises: [...(franchiseEnabled ? data.pool.realTeams.values() : [])]
       .map((t) => ({ id: t.id, code: t.code, name: t.name, basePrice: t.basePrice, openingPrice: franchiseOpening(data, t.id), ownerTeamId: data.franchiseOwner.get(t.id) ?? null }))
       .sort((a, b) => a.code.localeCompare(b.code)),
-    sales: sales.map((s) => ({ lotId: s.lotId, kind: s.kind, name: s.name, teamId: s.teamId, price: s.price, at: s.at.toISOString() })),
+    rtmRights: rtm ? [...data.rtmHolder].map(([playerId, teamId]) => ({ playerId, teamId })).sort((a, b) => a.playerId - b.playerId) : [],
+    sales: sales.map((s) => ({ lotId: s.lotId, kind: s.kind, name: s.name, teamId: s.teamId, price: s.price, at: s.at.toISOString(), viaRtm: s.wonVia === "rtm" })),
   };
 }
 
-/** The open lot's nomination and bids, oldest first (one indexed read by lot). */
+/**
+ * The open lot's nomination, bids and RTM moves, oldest first (one indexed read by lot). Times are
+ * whole seconds, so moves in one second fall back to the amount, then to the order they were written.
+ */
 async function lotHistory(lotId: string): Promise<LotBid[]> {
   const rows = await db
     .select({ teamId: cricketAuctionBidLogs.teamId, amount: cricketAuctionBidLogs.amount, type: cricketAuctionBidLogs.type, at: cricketAuctionBidLogs.createdAt })
     .from(cricketAuctionBidLogs)
-    .where(and(eq(cricketAuctionBidLogs.lotId, lotId), inArray(cricketAuctionBidLogs.type, ["nomination", "bid"])))
-    .orderBy(desc(cricketAuctionBidLogs.createdAt), desc(cricketAuctionBidLogs.amount))
+    .where(and(eq(cricketAuctionBidLogs.lotId, lotId), inArray(cricketAuctionBidLogs.type, [...LOT_HISTORY_TYPES])))
+    .orderBy(desc(cricketAuctionBidLogs.createdAt), desc(cricketAuctionBidLogs.amount), sql`rowid desc`)
     .limit(LOT_HISTORY_LIMIT);
   return rows.reverse().map((r) => ({ teamId: r.teamId, amount: r.amount, type: r.type as LotBid["type"], at: r.at.toISOString() }));
 }
@@ -261,7 +335,18 @@ async function pauseOutcome(sessionId: string, sales: Awaited<ReturnType<typeof 
   return pickPauseOutcome({
     lastEvent: lastEvent ?? null,
     lastSale: sale
-      ? { lotId: sale.lotId, kind: sale.kind, name: sale.name, playerId: sale.playerId, cricketTeamId: sale.cricketTeamId, teamId: sale.teamId, price: sale.price, at: sale.at, lotNumber }
+      ? {
+          lotId: sale.lotId,
+          kind: sale.kind,
+          name: sale.name,
+          playerId: sale.playerId,
+          cricketTeamId: sale.cricketTeamId,
+          teamId: sale.teamId,
+          price: sale.price,
+          at: sale.at,
+          lotNumber,
+          viaRtm: sale.wonVia === "rtm",
+        }
       : null,
   });
 }

@@ -244,7 +244,9 @@ export type CricketAuctionSnapshot = {
     intermissionUntil: string | null;
     ring: string[];
     makeupQueue: string[];
-    lastOutcome: null | { type: "sold" | "penalised" | "skipped"; teamId: string | null; price?: number; kind?: string; name?: string };
+    lastOutcome: null | { type: "sold" | "penalised" | "skipped"; teamId: string | null; price?: number; kind?: string; name?: string; viaRtm?: boolean };
+    /** RTM settings; null without RTM. */
+    rtm: null | { cards: number; finalRaise: boolean; seconds: number; raiseSeconds: number; cardUse: "win" | "match" };
     lot: null | {
       id: string;
       kind: string;
@@ -256,10 +258,13 @@ export type CricketAuctionSnapshot = {
       playerId: number | null;
       cricketTeamId: number | null;
       history: Array<{ teamId: string; amount: number; type: string }>;
+      rtm: null | { holderTeamId: string; holderCardsLeft: number; phase: "offer" | "raise" | "rematch" | null; holderCanMatch: boolean; raiseMin: number };
     };
   };
-  teams: Array<{ id: string; purse: number; maxBid: number; penaltySlots: number; squadSize: number; franchiseId: number | null }>;
+  teams: Array<{ id: string; purse: number; maxBid: number; canBid: boolean; penaltySlots: number; squadSize: number; franchiseId: number | null; rtmCardsLeft: number }>;
+  rtmRights: Array<{ playerId: number; teamId: string }>;
   franchises: Array<{ id: number; code: string; openingPrice: number; ownerTeamId: string | null }>;
+  sales: Array<{ lotId: string; teamId: string; price: number; viaRtm: boolean }>;
 };
 
 /** The room's state as whoever `request` is signed in as (each read also advances the clock). */

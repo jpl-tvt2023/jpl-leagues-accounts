@@ -1,10 +1,13 @@
 /**
  * GET  /api/admin/[leagueId]/cricket/auction — the room snapshot plus admin extras (turn events,
- *      squads still short of the minimum) and the league's slug and name.
+ *      squads still short of the minimum), the league's slug and name, and `setup` for new sessions:
+ *      { rtmRights } (how many players carry a Right to Match — RTM needs at least one).
  *      ?extras=1 — only { league, sessionId, events, short }: no snapshot, no clock tick (the host
  *      room polls this; its live state comes from the room's stream).
  * POST /api/admin/[leagueId]/cricket/auction — { action, … }:
- *        create { type, scheduledAt?, bidTimerSeconds?, nominationTimeoutSeconds?, intermissionSeconds? }
+ *        create { type, scheduledAt?, bidTimerSeconds?, nominationTimeoutSeconds?, intermissionSeconds?,
+ *          rtmCards?, rtmFinalRaise?, rtmSeconds?, rtmRaiseSeconds?, rtmCardUse?: "win" | "match" }
+ *        update { sessionId, …the same timers and RTM fields } (before the start; fields left out stay)
  *        schedule { sessionId, scheduledAt } · delete { sessionId } · start / pause / resume { sessionId }
  *        set-order { sessionId, teamIds: string[] | null } (before the start: every team once, or
  *          null for an order drawn at random at the start)
@@ -13,6 +16,8 @@
  *        grant-turn { sessionId, teamId, position?: "front" | "back" } · dequeue-makeup { sessionId, index? | teamId? }
  *        set-nominator { sessionId, direction?: "back" | "forward" | teamId? } (paused, no open lot)
  *        nominate { sessionId, playerId | cricketTeamId } · reset · simulate (superadmin only)
+ *        rtm { sessionId, lotId, decision: "match" | "pass" | "raise" | "keep", amount? } — the host
+ *          makes the open lot's Right to Match decision for whichever team it's waiting on
  *
  * League admins and the superadmin may run a cricket league's auction.
  */
@@ -23,7 +28,8 @@ import { isSuperAdmin } from "@/lib/privilege";
 import { asc, eq } from "drizzle-orm";
 import { db, cricketAuctionSessions } from "@/lib/db";
 import { buildAuctionSnapshot, pickCurrent } from "@/lib/sports/cricket/auction/snapshot";
-import { nominateLot, tick } from "@/lib/sports/cricket/auction/engine";
+import { decideRtm, getSession, nominateLot, tick } from "@/lib/sports/cricket/auction/engine";
+import { parseRtmDecision } from "@/lib/sports/cricket/auction/rtm";
 import {
   cancelOpenLot,
   completeSession,
@@ -35,6 +41,7 @@ import {
   recentTurnEvents,
   resetAuction,
   resumeSession,
+  rtmRightsCount,
   scheduleSession,
   setNominator,
   setPlannedOrder,
@@ -43,6 +50,7 @@ import {
   startSession,
   transferSale,
   undoSale,
+  updatePendingSession,
 } from "@/lib/sports/cricket/auction/actions";
 import { requireCricketLeague } from "@/lib/sports/cricket/admin";
 import { errorResponse } from "@/lib/sports/cricket/http";
@@ -69,8 +77,12 @@ export async function GET(request: NextRequest) {
         console.warn("cricket admin auction: tick skipped:", err instanceof Error ? err.message : err);
       }
     }
-    const [events, short] = await Promise.all([snap?.current ? recentTurnEvents(snap.current.sessionId) : Promise.resolve([]), shortSquads(leagueId)]);
-    return NextResponse.json({ ...snap, league, events, short }, { headers: { "Cache-Control": "no-store" } });
+    const [events, short, rtmRights] = await Promise.all([
+      snap?.current ? recentTurnEvents(snap.current.sessionId) : Promise.resolve([]),
+      shortSquads(leagueId),
+      rtmRightsCount(info.league.id),
+    ]);
+    return NextResponse.json({ ...snap, league, events, short, setup: { rtmRights } }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return errorResponse(err, "cricket admin auction GET");
   }
@@ -98,7 +110,11 @@ export async function POST(request: NextRequest) {
           bidTimerSeconds: typeof b.bidTimerSeconds === "number" ? b.bidTimerSeconds : undefined,
           nominationTimeoutSeconds: typeof b.nominationTimeoutSeconds === "number" ? b.nominationTimeoutSeconds : undefined,
           intermissionSeconds: typeof b.intermissionSeconds === "number" ? b.intermissionSeconds : undefined,
+          rtm: b,
         });
+        break;
+      case "update":
+        result = await updatePendingSession(leagueId, sessionId, b);
         break;
       case "schedule":
         result = await scheduleSession(leagueId, sessionId, when(b.scheduledAt));
@@ -149,6 +165,13 @@ export async function POST(request: NextRequest) {
         const target = typeof b.playerId === "number" ? { playerId: b.playerId } : typeof b.cricketTeamId === "number" ? { cricketTeamId: b.cricketTeamId } : null;
         if (!target) return NextResponse.json({ error: "Say what you're nominating" }, { status: 400 });
         result = await nominateLot(sessionId, null, target);
+        break;
+      }
+      case "rtm": {
+        const decision = parseRtmDecision(b.decision, b.amount);
+        if (!decision) return NextResponse.json({ error: 'decision must be "match", "pass" or "keep", or "raise" with an amount' }, { status: 400 });
+        if ((await getSession(sessionId))?.leagueId !== leagueId) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+        result = await decideRtm(sessionId, null, str(b.lotId), decision);
         break;
       }
       case "reset":
